@@ -1,0 +1,229 @@
+// 크롬 공문 목록을 보고 제목·보낸 곳만으로 담당자를 추천한다 (주무관: [접수대기], 교감: [결재대기]).
+// [지정]을 누르면 본체가 그 공문을 열고 결재경로에서 담당자를 찾아 넣는다. [접수]·[결재올림]은 사용자가 직접 누른다.
+// 애매하면 [열기]로 공문을 열어 평소처럼(본문·첨부까지 보고) 배부한다.
+
+import { useMemo, useState } from 'preact/hooks';
+import { needsUserId, staffKey, type Confidence } from './recommend.ts';
+import { SELF } from './roles.ts';
+import { infoFromRow, lineOf, suggestLine, titleOf, type LineSuggestion } from './suggest.ts';
+import type { DeptDict, DutyDict, HistoryRecord, LinePerson, ListPage, ListState, Settings, Staff, WebRow } from './types.ts';
+
+const PAGE_TEXT: Record<ListPage, { name: string; path: string; finish: string; selfTag: string }> = {
+  receipt: { name: '접수대기', path: '[문서관리 › 접수함 › 접수대기]', finish: '[접수]는', selfTag: '게시·종결 같아요' },
+  sanctn: { name: '결재대기', path: '[문서관리 › 결재함 › 결재대기]', finish: '[결재올림]은', selfTag: '직접 처리 같아요' },
+};
+
+const CONF_SHORT: Record<Confidence, string> = { strong: '유력', several: '후보 여럿', unsure: '확인 필요' };
+
+/** 목록 한 줄을 지금 고른 담당자로 지정할 때의 결재선 */
+function assignOf(s: LineSuggestion, pick: string | undefined, staff: Staff[]) {
+  // 게시·종결(주무관)·직접 처리(교감)가 권해지는 공문은 담당자를 미리 고르지 않는다
+  const fallback = s.suggestSelf ? '' : s.defaultKey;
+  const key = pick ?? fallback;
+  const handler = key ? staff.find((x) => staffKey(x) === key) ?? null : null;
+  const line = lineOf(handler, staff, s.withHead);
+  const noId = line.filter((x) => needsUserId(x, staff));
+  const isMe = !!handler && !!s.me && staffKey(handler) === staffKey(s.me);
+  const canAssign = !!handler && !isMe && noId.length === 0;
+  return { key, handler, line, noId, canAssign, corrected: !!s.defaultKey && s.defaultKey !== key };
+}
+
+/** 일괄 배부 한 건 */
+export interface BatchItem { row: WebRow; people: LinePerson[]; record: HistoryRecord; summary: string }
+
+function batchItem(row: WebRow, origDept: string, s: LineSuggestion, a: ReturnType<typeof assignOf>): BatchItem | null {
+  if (!a.canAssign || !a.handler) return null;
+  const handler = a.handler;
+  return {
+    row,
+    people: a.line.map((x) => ({ userId: x.userId, key: staffKey(x), expectedTitle: titleOf(x), role: x === handler ? 'Handler' : 'Manager' })),
+    record: { words: s.rec.words, dept: origDept, handlerId: staffKey(handler), corrected: a.corrected, at: new Date().toISOString() },
+    summary: a.line.map((x) => x.name).join(' → '),
+  };
+}
+
+export function ReceiptList(props: {
+  rows: WebRow[]; state: ListState; page: ListPage;
+  staff: Staff[]; history: HistoryRecord[]; settings: Settings; dict: DeptDict | null; duty: DutyDict | null;
+  /** 일괄 배부 (주무관 접수대기, [확인] 자동이 켜져 있을 때) */
+  onBatch?: (items: BatchItem[]) => void;
+  onAssign: (row: WebRow, people: LinePerson[], record: HistoryRecord, summary: string) => void;
+  onOpen: (row: WebRow) => void;
+  onSelf: (row: WebRow, record: HistoryRecord) => void;
+  onRefresh: () => void;
+  goStaff: () => void;
+}) {
+  const { rows, state, staff, page } = props;
+  const T = PAGE_TEXT[page];
+  /** 줄마다 사용자가 바꾼 담당자 (staffKey, '' = 고르지 않음) */
+  const [picks, setPicks] = useState<Record<string, string>>({});
+  /** 본인 접수로 기록한 줄 */
+  const [selfDone, setSelfDone] = useState<Set<string>>(new Set());
+  /** 일괄 배부로 고른 줄 */
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const canBatch = !!props.onBatch;
+
+  const sugs = useMemo(
+    () => rows.map((r) => {
+      const info = infoFromRow(r, page);
+      return { row: r, info, s: suggestLine(info, staff, props.history, props.settings, props.dict, props.duty) };
+    }),
+    [rows, page, staff, props.history, props.settings, props.dict, props.duty],
+  );
+  const sorted = useMemo(() => [...staff].sort((a, b) => a.name.localeCompare(b.name, 'ko')), [staff]);
+  // 줄마다 지금 고른 담당자로 만든 일괄 배부 항목 (지정할 수 없는 줄은 null)
+  const items = sugs.map(({ row, info, s }) => ({ key: row.key, item: selfDone.has(row.key) ? null : batchItem(row, info.origDept, s, assignOf(s, picks[row.key], staff)) }));
+  const ready = items.filter((x) => x.item && checked.has(x.key)).map((x) => x.item!) as BatchItem[];
+  const checkable = items.filter((x) => x.item).map((x) => x.key);
+
+  if (state === 'noBrowser' || state === 'notOnPage' || (state === 'none' && rows.length === 0)) {
+    return (
+      <section class="empty">
+        <div class="empty-mark" aria-hidden="true">📥</div>
+        <h2>{T.name} 목록에서 바로 배부해요</h2>
+        <p>{state === 'noBrowser'
+          ? '크롬에서 K-에듀파인을 열어 주세요.'
+          : `크롬 K-에듀파인에서 ${T.path}를 열면 제목만 보고 담당자를 추천해요.`}</p>
+        {page === 'sanctn' && <p class="muted small">공문을 열어도 지금처럼 문서관리카드 옆에서 추천해요.</p>}
+        <button class="secondary" onClick={props.onRefresh}>목록 다시 읽기</button>
+      </section>
+    );
+  }
+
+  return (
+    <section class="rlist">
+      <div class="row between rlist-head">
+        <span class="label">{T.name} {page === 'sanctn' ? '수신 공문 ' : ''}{rows.length}건</span>
+        <span class="row">
+          {canBatch && checkable.length > 0 && (
+            <button class="link" onClick={() => setChecked(checked.size === checkable.length ? new Set() : new Set(checkable))}>
+              {checked.size === checkable.length ? '선택 해제' : '모두 선택'}
+            </button>
+          )}
+          <button class="link" onClick={props.onRefresh} disabled={state === 'reading'}>{state === 'reading' ? '읽는 중…' : '새로 읽기'}</button>
+        </span>
+      </div>
+      {staff.length === 0 && (
+        <div class="banner warn">담당자 명단이 비어 있어요. <button class="link" onClick={props.goStaff}>담당자 등록하기</button></div>
+      )}
+      {rows.length === 0 && <p class="muted center">배부할 공문이 없어요.</p>}
+      <ul class="plain rlist-items">
+        {sugs.map(({ row, info, s }) => (
+          <Item key={row.key} row={row} s={s} selfTag={T.selfTag} staff={staff} sorted={sorted}
+            pick={picks[row.key]} done={selfDone.has(row.key)}
+            check={canBatch ? { on: checked.has(row.key), enabled: checkable.includes(row.key), toggle: () => {
+              const n = new Set(checked); if (n.has(row.key)) n.delete(row.key); else n.add(row.key); setChecked(n);
+            } } : null}
+            onPick={(k) => setPicks({ ...picks, [row.key]: k })}
+            onAssign={(handler, line, corrected) => {
+              const people: LinePerson[] = line.map((x) => ({
+                userId: x.userId, key: staffKey(x), expectedTitle: titleOf(x), role: x === handler ? 'Handler' : 'Manager',
+              }));
+              props.onAssign(row, people,
+                { words: s.rec.words, dept: info.origDept, handlerId: staffKey(handler), corrected, at: new Date().toISOString() },
+                line.map((x) => x.name).join(' → '));
+            }}
+            onSelf={() => {
+              props.onSelf(row, { words: s.rec.words, dept: info.origDept, handlerId: SELF, corrected: !s.suggestSelf, at: new Date().toISOString() });
+              setSelfDone(new Set(selfDone).add(row.key));
+            }}
+            onOpen={() => props.onOpen(row)} />
+        ))}
+      </ul>
+      {props.onBatch && (
+        <div class="batch-bar">
+          {props.settings.autoConfirm ? (
+            <>
+              <button class="primary" disabled={ready.length === 0} onClick={() => { props.onBatch!(ready); setChecked(new Set()); }}>
+                선택한 공문 바로 배부하기{ready.length ? ` (${ready.length}건)` : ''}
+              </button>
+              <p class="muted small">고른 공문을 위에서부터 차례로 열어 결재경로 지정 → [확인] → {page === 'receipt' ? '[접수]' : '[문서처리]'}까지 해요. 한 건이라도 멈추면 거기서 멈춰요.</p>
+            </>
+          ) : (
+            <p class="muted small">여러 건을 한 번에 배부하려면 [설정]에서 "결재경로설정 [확인]도 자동으로 누르기"를 켜 주세요.</p>
+          )}
+        </div>
+      )}
+      <p class="hint">
+        [지정]을 누르면 공문을 열고 결재경로에 담당자를 넣어요.{' '}
+        {props.settings.autoConfirm
+          ? <>결재경로설정 [확인]과 <b>{props.page === 'receipt' ? '[접수]' : '[문서처리]'}까지</b> 눌러요. </>
+          : <>{props.settings.autoConfirm ? '결재경로설정 [확인]까지 눌러요.' : '결재경로설정 [확인] 직전에 멈춰요.'}{' '}<b>{T.finish} 직접</b> 눌러 주세요. </>}
+        애매하면 [열기]로 읽어 보고 배부하세요.
+      </p>
+    </section>
+  );
+}
+
+function Item(props: {
+  row: WebRow; s: LineSuggestion; selfTag: string; staff: Staff[]; sorted: Staff[];
+  pick: string | undefined; done: boolean;
+  /** 일괄 배부 체크박스 (없으면 숨김) */
+  check: { on: boolean; enabled: boolean; toggle: () => void } | null;
+  onPick: (key: string) => void;
+  onAssign: (handler: Staff, line: Staff[], corrected: boolean) => void;
+  onSelf: () => void;
+  onOpen: () => void;
+}) {
+  const { row, s, staff } = props;
+  const { key, handler, line, noId, canAssign } = assignOf(s, props.pick, staff);
+  const chosen = s.rec.candidates.find((c) => c.key === key);
+  const choiceKeys = new Set(s.choices.slice(0, 3).map((c) => c.key));
+
+  return (
+    <li class={`ritem ${props.done ? 'done' : ''} ${props.check?.on ? 'checked' : ''}`}>
+      <div class="ritem-top">
+        {props.check && (
+          <input type="checkbox" class="ritem-check" aria-label="일괄 배부에 넣기" checked={props.check.on} disabled={!props.check.enabled}
+            title={props.check.enabled ? '일괄 배부에 넣기' : '담당자를 고르면 넣을 수 있어요'} onChange={props.check.toggle} />
+        )}
+        <p class="doc-title" title={row.title}>{row.title}</p>
+      </div>
+      <p class="doc-meta">
+        {row.dept && <span>{row.dept}</span>}
+        {row.docNo && <span>{row.docNo}</span>}
+      </p>
+
+      {props.done ? (
+        <p class="small ok-text">본인 접수로 기억해 둘게요. [열기]로 공문을 열어 처리해 주세요.</p>
+      ) : (
+        <>
+          <div class="row ritem-line">
+            {s.suggestSelf ? (
+              <span class="tag" title={s.selfReasons.join(', ')}>{props.selfTag}</span>
+            ) : (
+              <span class={`conf conf-${s.rec.confidence} conf-sm`}><span class="dot" aria-hidden="true" />{CONF_SHORT[s.rec.confidence]}</span>
+            )}
+            {line.length > 0 && <span class="ritem-who">{line.map((x) => x.name).join(' → ')}</span>}
+            {s.toVp && handler === s.vpStaff && s.top && (
+              <span class="muted small">교무 업무 (실제 담당 {s.top.staff.name})</span>
+            )}
+          </div>
+          {chosen && chosen.reasons.length > 0 && <p class="muted small ritem-why">{chosen.reasons.slice(0, 3).join(' · ')}</p>}
+          <div class="row">
+            <select aria-label="담당자" value={key} onChange={(e) => props.onPick((e.target as HTMLSelectElement).value)}>
+              <option value="">— 담당자 —</option>
+              {s.choices.slice(0, 3).length > 0 && (
+                <optgroup label="추천">
+                  {s.choices.slice(0, 3).map((c) => <option value={c.key}>{c.staff.name} {c.staff.position}</option>)}
+                </optgroup>
+              )}
+              <optgroup label="전체">
+                {props.sorted.filter((x) => !choiceKeys.has(staffKey(x))).map((x) => (
+                  <option value={staffKey(x)}>{x.name} {x.position}{x.dept ? ` · ${x.dept}` : ''}</option>
+                ))}
+              </optgroup>
+            </select>
+            <button class="primary sm" disabled={!canAssign} onClick={() => handler && props.onAssign(handler, line, !!s.defaultKey && s.defaultKey !== key)}
+              title={noId.length ? `${noId.map((x) => x.name).join(', ')}님은 동명이인이 있어 사용자ID가 필요해요` : '공문을 열고 결재경로에 넣어요'}>
+              지정
+            </button>
+            <button class="secondary sm" onClick={props.onOpen} title="공문을 열어 본문·첨부까지 보고 배부해요">열기</button>
+            {s.suggestSelf && <button class="link small" onClick={props.onSelf}>본인 접수</button>}
+          </div>
+          {noId.length > 0 && <p class="small warn-text">동명이인이 있어 사용자ID가 필요해요 (담당자 탭).</p>}
+        </>
+      )}
+    </li>
+  );
+}

@@ -1,0 +1,183 @@
+{
+  "version": "2026.12.03-3",
+  "comment": "K-에듀파인 공문 창(WXSClient) 요소 ID. 코드에는 ID를 박지 않고 이 파일만 읽는다. 원격 업데이트 대상.",
+  "process": "WXSClient",
+  "ieServerClass": "Internet Explorer_Server",
+
+  "forbidden": {
+    "comment": "자동화가 절대 누르거나 호출하지 않는 요소·함수 (결재올림, 접수대기 공문의 접수·담당확인요청)",
+    "elementIds": ["sanctndoc", "reqcnfm"],
+    "scriptPatterns": ["sanctndoc", "fncSanctn"]
+  },
+
+  "screens": {
+    "docCard": {
+      "comment": "문서관리카드. 결재대기는 urlContains, 접수대기(접수 전)는 receiptUrlContains. 접수대기 카드에는 processdoc·requestModifyLine이 없고 [접수] rcept가 있다",
+      "urlContains": "retrieveDoccrdSanctn.do",
+      "receiptUrlContains": "retrieveDoccrdRecptn.do",
+      "elements": {
+        "title": "Sj",
+        "chooseTaskCard": "aChooseTkcrd",
+        "cancelTaskCard": "aCancelTkcrd",
+        "apprProperty": "btnApprProperty",
+        "reportCoursTop": "reportcours",
+        "myReportCours": "streReportCours",
+        "apprLines": "apprLines",
+        "viewerTab": "id-tabarea02",
+        "viewerAppoint": "btnCnrsAppn",
+        "viewerList": "viewerList",
+        "processDoc": "processdoc",
+        "copyBody": "copyBody",
+        "requestModifyLine": "requestModifyLine",
+        "senderInstitution": "szDrftInsttNm",
+        "senderName": "szSenderName",
+        "origDraftDept": "orgDrftDeptNm",
+        "origDrafter": "orgDrafterName",
+        "enforceDate": "enforceDate",
+        "origDocRegNo": "orgDocRegNo",
+        "attachments": "HSFileBox",
+        "editor": "editor1",
+        "taskCardInfo": "referTaskTableView",
+        "receipt": "rcept",
+        "disclosureRow": "publication1_view",
+        "disclosureRowEdit": "publication1",
+        "limitReasonRow": "publication3_view",
+        "limitReasonRowEdit": "publication3"
+      },
+      "templates": {
+        "disclosure": "othbcLmttView{n}",
+        "disclosureEdit": "othbcLmtt{n}",
+        "limitBasis": "othbcAtview{n}",
+        "limitBasisEdit": "othbcAt{n}"
+      },
+      "options": {
+        "pubtype_open": "공개",
+        "pubtype_partial": "부분공개",
+        "pubtype_not": "비공개"
+      }
+    },
+
+    "docProcess": {
+      "comment": "문서처리 창 (문서관리카드 [문서처리] processdoc → 모달). 처리구분 라디오(processSe) 중 docprocess(문서처리)가 골라져 있을 때만 [확인] aSubmit(fncVerify)을 누른다. 결재·반송·담당확인요청 등 다른 처리구분은 건드리지 않는다",
+      "windowClass": "Internet Explorer_TridentDlgFrame",
+      "windowTitle": "문서처리",
+      "urlContains": "retrieveDocSanctn.do",
+      "elements": {
+        "submit": "aSubmit",
+        "opinion": "opinionWritng",
+        "processDoc": "docprocess",
+        "accept": "accpt",
+        "approve": "sanctn"
+      },
+      "names": {
+        "processKind": "processSe"
+      },
+      "scripts": {
+        "readyFn": "fncVerify"
+      }
+    },
+
+    "taskCard": {
+      "comment": "과제카드선택 (문서관리카드 돋보기 aChooseTkcrd → 모달). IE 대화상자 안 iframe에 넥사크로 17 화면. 단위과제카드 목록 = dsAList. 줄을 누르면 fnSelectUnitTkcrd(줄)이 chk=1로 바꾸고 관리과제카드·활동계획을 서버에서 읽는다(fnCallback). [확인] = btnAuthC01 처리기 → 문서관리카드로 돌려주고 창을 닫음",
+      "windowClass": "Internet Explorer_TridentDlgFrame",
+      "urlContains": "taskChoiseTaskNexacroRP.do",
+      "elements": {},
+      "nexacro": {
+        "form": "mainframe.QuickViewFrame.form",
+        "dataset": "dsAList",
+        "colId": "tkcrdId",
+        "colName": "tkcrdNm",
+        "colPeriod": "dcryPrsrvPdSeNm",
+        "colCheck": "chk",
+        "selectFn": "fnSelectUnitTkcrd",
+        "callbackFn": "fnCallback",
+        "waitServices": "selectTaskChoiseMngtkCardAjax,selectTaskChoiseTkcrdActPlanAjax",
+        "popupFlag": "fv_popupGubun",
+        "confirmFn": "Tab00_Tabpage1_divAuth_btnAuthC01_onclick",
+        "confirmButton": "Tab00.Tabpage1.form.divAuth.form.btnAuthC01"
+      }
+    },
+
+    "reportCours": {
+      "comment": "결재경로설정 (모달)",
+      "windowTitle": "결재경로설정",
+      "windowClass": "Internet Explorer_TridentDlgFrame",
+      "urlContains": "retrieveReportCoursSetintup.do",
+      "elements": {
+        "verify": "verifyBtn",
+        "orgName": "orgnztNm",
+        "myReportCours": "streReportCours",
+        "searchKind": "searchUser",
+        "userName": "userNm",
+        "userId": "userId",
+        "userListFrame": "reportOrgList",
+        "userListTable": "orgnztUserList",
+        "absence": "btnAbs",
+        "absenceReason": "IDC_ABS_REASON",
+        "acceptLine": "acceptparticipants",
+        "draftLine": "participants"
+      },
+      "templates": {
+        "chargeSelect": "charge{userId}"
+      },
+      "names": {
+        "userRadio": "partSelRadio",
+        "chargeSelect": "charge"
+      },
+      "options": {
+        "searchKindById": "사용자ID",
+        "searchKindByName": "사용자명",
+        "chargeManager": "업무관리자",
+        "chargeHandler": "업무담당자"
+      },
+      "scripts": {
+        "search": "fncRetrieveReprsntInsttOrgnztUserList()",
+        "add": "fncAdd()",
+        "remove": "fncDel()",
+        "up": "fncUp()",
+        "down": "fncDown()",
+        "verify": "fncVerify()",
+        "close": "fncClose()"
+      }
+    }
+  },
+
+  "webList": {
+    "comment": "크롬 K-에듀파인 목록 (UI 자동화로 읽기). 주무관은 [접수대기], 교감은 [결재대기]에서 바로 배부. 제목 링크만 누른다 (일괄접수 등 다른 버튼은 누르지 않음)",
+    "browserProcesses": ["chrome", "msedge"],
+    "windowClass": "Chrome_WidgetWin_1",
+    "windowTitleContains": "에듀파인",
+    "tableId": "tbList",
+    "pages": {
+      "receipt": {
+        "comment": "접수대기. 문서번호 앞부분 = 원기안부서, 기안부서 = 보낸 기관. 제목을 열면 retrieveDoccrdRecptn.do",
+        "pageUrlContains": "retrieveRceptWaitDocList.do",
+        "receiptCard": true,
+        "refreshId": "searchDocBtn",
+        "columns": { "title": "제목", "docNo": "문서번호", "drafter": "기안자", "dept": "기안부서", "received": "수신일시" }
+      },
+      "sanctn": {
+        "comment": "결재대기. 문서번호는 우리 접수번호, 기안(발송)부서 = '기관 부서'. 문서종류가 '수신'인 줄만. 제목을 열면 retrieveDoccrdSanctn.do",
+        "pageUrlContains": "retrieveSanctnWaitDocList.do",
+        "receiptCard": false,
+        "onlyKind": "수신",
+        "refreshLinkName": "조회",
+        "columns": { "title": "제목", "docNo": "문서번호", "kind": "문서종류", "drafter": "기안(담당)자", "dept": "기안(발송)부서", "received": "기안일시" }
+      }
+    },
+    "openTimeoutMs": 60000,
+    "readTimeoutMs": 4000
+  },
+
+  "timeouts": {
+    "openDialogMs": 8000,
+    "searchMs": 6000,
+    "addMs": 4000,
+    "closeDialogMs": 8000,
+    "pollMs": 80,
+    "cardReadyMs": 60000,
+    "openLineDialogMs": 60000,
+    "lineClickRetryMs": 6000,
+    "lineClickMaxRetries": 6
+  }
+}

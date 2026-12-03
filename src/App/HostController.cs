@@ -1,0 +1,1540 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+using GongmunHelper.Automation.Alerts;
+using GongmunHelper.Automation.Config;
+using GongmunHelper.Automation.Logging;
+using GongmunHelper.Automation.Reading;
+using GongmunHelper.Automation.Scenarios;
+using GongmunHelper.Automation.Steps;
+using GongmunHelper.Automation.Web;
+using GongmunHelper.Automation.Windows;
+using GongmunHelper.Data;
+using Newtonsoft.Json.Linq;
+
+namespace GongmunHelper.App
+{
+    /// <summary>
+    /// 본체의 중심: 창 감시 → 정보 읽기 → 패널(UI)로 전달, UI의 [지정] → 결재선 시나리오 실행.
+    /// 규칙: COM(공문 창) 접근은 STA 작업 스레드에서만, 패널 조작은 UI 스레드에서만.
+    /// </summary>
+    internal sealed class HostController : IDisposable
+    {
+        private readonly bool _demo;
+        private readonly bool _devTools;
+        private readonly Dispatcher _ui;
+        private readonly string _baseDir;
+
+        private Selectors _sel;
+        private AlertRules _rules;
+        private JToken _deptDict;
+        private JToken _dutyDict;
+        private AppData _data;
+        private PanelWindow _panel;
+        private WindowWatcher _watcher;
+        private Tray _tray;
+
+        // UI 스레드에서만 읽고 쓴다
+        private IntPtr _active;
+        private string _activeCardId;
+        private object _activeDoc;
+        private object _activeBody;   // 본문은 메모리에만 (UI가 다시 읽힐 때 재전송용)
+        private bool _bodyBusy;
+        private bool _running;
+
+        private int _moveQueued;
+        private NativeUi.WinEventDelegate _fgProc;
+        private IntPtr _fgHook;
+
+        // 크롬 목록에서 바로 배부 — 주무관: [접수대기], 교감: [결재대기] (UI 스레드에서만 읽고 쓴다)
+        private EdufineWebList _web;
+        private IntPtr _webWin;
+        private List<WebRow> _webRows = new List<WebRow>();
+        private string _webSig;
+        private bool _webHiddenByUser;
+        private int _webBusy;
+        private DispatcherTimer _webTimer;
+        /// <summary>목록에서 [지정]을 눌러 공문 창이 열리기를 기다리는 중</summary>
+        private ListOpen _pendingOpen;
+        private DispatcherTimer _openTimer;
+
+        private sealed class ListOpen
+        {
+            public WebRow Row;
+            /// <summary>열릴 창이 접수대기 문서관리카드(접수 전)인가</summary>
+            public bool ReceiptCard;
+            public ApprovalLinePlan Plan;
+            public HistoryRecord Record;
+        }
+
+        // 과제카드 편철 (UI 스레드에서만 읽고 쓴다)
+        /// <summary>지금 열려 있는 과제카드 창과 그 주인 공문 창</summary>
+        private IntPtr _tkDlg, _tkCard;
+        /// <summary>과제카드 창이 열릴 때 문서관리카드 과제카드 칸 글자 (사람이 직접 고른 것을 알아보려고)</summary>
+        private string _tkBefore;
+        private bool _tkRunning;
+        /// <summary>편철 시나리오가 [확인]으로 닫은 창 (닫힘 알림을 '직접 고름'으로 오해하지 않게)</summary>
+        private IntPtr _tkSelfClosed;
+        /// <summary>마지막으로 보낸 과제카드 목록 (UI가 다시 읽힐 때 재전송)</summary>
+        private object _tkList;
+
+        public string Version { get; } = typeof(HostController).Assembly.GetName().Version.ToString(3);
+
+        // 업데이트 (UI 스레드에서만 읽고 쓴다)
+        private DispatcherTimer _updTimer;
+        private bool _updBusy;
+        private UpdateInfo _update;
+        private string _updFile;
+        private bool _updNotified;
+        private object _updState;
+        private DateTime _updLastCheck = DateTime.MinValue;
+
+        /// <summary>프로그램을 끈 뒤 실행할 설치 파일 (Program.Main이 단일 실행 잠금을 푼 다음 실행)</summary>
+        public string PendingInstall { get; private set; }
+
+        public HostController(bool demo, bool devTools)
+        {
+            _demo = demo;
+            _devTools = devTools;
+            _ui = Dispatcher.CurrentDispatcher;
+            _baseDir = AppDomain.CurrentDomain.BaseDirectory;
+        }
+
+        public async Task StartAsync()
+        {
+            _sel = Selectors.Load(Path.Combine(_baseDir, "data", "selectors.json"));
+            _rules = AlertRules.Load(Path.Combine(_baseDir, "data", "alerts.json"));
+            _deptDict = LoadDeptDict(Path.Combine(_baseDir, "data", "dept-dictionary.json"));
+            _dutyDict = LoadDeptDict(Path.Combine(_baseDir, "data", "duty-dictionary.json"));
+
+            string root = _demo
+                ? Path.Combine(Path.GetDirectoryName(SecureStore.DefaultRoot), "demo")
+                : SecureStore.DefaultRoot;
+            _data = new AppData(new SecureStore(root));
+            if (_demo)
+            {
+                _data.SaveStaff(Demo.Staff());   // 시연 모드는 시작할 때마다 시연 명단으로
+                if (string.IsNullOrEmpty(_data.Settings.OrgName))
+                {
+                    var st = _data.Settings.Normalized();
+                    st.OrgName = "서울북부초";
+                    _data.SaveSettings(st);
+                }
+            }
+
+            string local = Path.GetDirectoryName(SecureStore.DefaultRoot);
+            _panel = new PanelWindow(Path.Combine(_baseDir, "ui"), Path.Combine(local, "webview"), _devTools);
+            _panel.MessageReceived += OnUiMessage;
+
+            // WebView2는 창 핸들이 있어야 준비되므로 화면 밖에 잠깐 띄워서 초기화
+            _panel.Left = -20000; _panel.Top = -20000;
+            _panel.Show();
+            await _panel.InitAsync();
+            _panel.Hide();
+
+            _tray = new Tray(_demo);
+            _tray.ShowPanel += ShowPanelFromTray;
+            _tray.ShowStaff += () => { ShowPanelFromTray(); _panel.Post(new { type = "show", view = "staff" }); };
+            _tray.ShowSettings += () => { ShowPanelFromTray(); _panel.Post(new { type = "show", view = "settings" }); };
+            _tray.OpenLogs += () => { try { Directory.CreateDirectory(Log.Directory); System.Diagnostics.Process.Start("explorer.exe", Log.Directory); } catch { } };
+            _tray.Exit += () => System.Windows.Application.Current.Shutdown();
+
+            if (_demo)
+            {
+                _panel.ShowStandalone();
+                _tray.Balloon("시연 모드로 실행했어요. 실제 공문 창은 건드리지 않아요.");
+            }
+            else
+            {
+                _watcher = new WindowWatcher(_sel);
+                _watcher.DocCardOpened += OnCardOpened;
+                _watcher.DocCardClosed += h => _ui.BeginInvoke(new Action(() => OnCardClosed(h)));
+                _watcher.DocCardMoved += OnCardMoved;
+                _watcher.TaskCardOpened += (dlg, owner) => _ui.BeginInvoke(new Action(() => OnTaskCardOpened(dlg, owner)));
+                _watcher.TaskCardClosed += h => _ui.BeginInvoke(new Action(() => OnTaskCardClosed(h)));
+                _watcher.Start();
+
+                _fgProc = OnForeground;
+                _fgHook = NativeUi.SetWinEventHook(NativeUi.EVENT_SYSTEM_FOREGROUND, NativeUi.EVENT_SYSTEM_FOREGROUND,
+                    IntPtr.Zero, _fgProc, 0, 0, NativeUi.WINEVENT_OUTOFCONTEXT | NativeUi.WINEVENT_SKIPOWNPROCESS);
+
+                // 주무관·교감: 에듀파인 크롬 창이 앞에 있을 때만 목록이 바뀌었는지 가볍게 본다
+                _web = new EdufineWebList(_sel);
+                if (_web.Enabled)
+                {
+                    _webTimer = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromSeconds(3) };
+                    _webTimer.Tick += (s, e) => { if (WebFgActive()) RefreshList(false); };
+                    _webTimer.Start();
+                }
+
+                if (_data.Staff.Count == 0)
+                    _tray.Balloon("담당자 명단이 비어 있어요. 아이콘을 눌러 담당자를 먼저 등록해 주세요.");
+
+                StartUpdates();
+            }
+            Log.Info("app.started", _demo);
+        }
+
+        // ── 업데이트 (GitHub Releases) ───────────────────────────
+
+        private static readonly TimeSpan UpdateEvery = TimeSpan.FromHours(6);
+
+        /// <summary>켠 뒤 20초에 한 번, 그 뒤 6시간마다 확인. 받아 둔 새 버전은 1분마다 '쉬는 중'인지 보고 설치한다.</summary>
+        private void StartUpdates()
+        {
+            UpdState("idle");
+            _updTimer = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromSeconds(20) };
+            _updTimer.Tick += (s, e) =>
+            {
+                _updTimer.Interval = TimeSpan.FromMinutes(1);
+                if (_updFile != null) { if (_data.Settings.AutoUpdate) TryApplyUpdate(false); return; }
+                if (DateTime.UtcNow - _updLastCheck >= UpdateEvery) CheckUpdate(false, false);
+            };
+            _updTimer.Start();
+        }
+
+        /// <summary>manual = 설정의 [지금 확인]. install = 받은 뒤 바로 설치 (설정의 [업데이트 설치]).</summary>
+        private void CheckUpdate(bool manual, bool install)
+        {
+            if (_demo) { UpdState("latest", null, "시연 모드에서는 업데이트를 확인하지 않아요."); return; }
+            if (_updBusy) return;
+            if (_updFile != null) { if (install) TryApplyUpdate(true); else UpdState("ready", _update); return; }
+            _updBusy = true;
+            _updLastCheck = DateTime.UtcNow;
+            UpdState("checking");
+            var current = typeof(HostController).Assembly.GetName().Version;
+            bool auto = _data.Settings.AutoUpdate;
+            Task.Run(() =>
+            {
+                UpdateInfo info = null;
+                string file = null, err = null;
+                try
+                {
+                    info = Updater.Check(current);
+                    if (info != null && (auto || install))
+                    {
+                        _ui.BeginInvoke(new Action(() => UpdState("downloading", info)));
+                        file = Updater.Download(info);
+                    }
+                }
+                catch (UpdateException ex) { err = ex.UserMessage; Log.Warn("update." + ex.Code); }
+                catch (Exception ex) when (ex is System.Net.WebException || ex is IOException || ex is UnauthorizedAccessException || ex is Newtonsoft.Json.JsonException)
+                {
+                    err = "업데이트 서버(GitHub)에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.";
+                    Log.Warn("update.net_failed");
+                }
+                catch (Exception) { err = "업데이트를 확인하지 못했어요."; Log.Error("update.unexpected"); }
+
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    _updBusy = false;
+                    if (err != null) { UpdState("failed", info, err); return; }
+                    if (info == null) { UpdState("latest"); if (manual) Log.Info("update.latest"); return; }
+                    _update = info;
+                    Log.Info("update.found", info.Version.Major, info.Version.Minor, info.Version.Build);
+                    if (file == null)
+                    {
+                        UpdState("available", info);
+                        if (!_updNotified) { _updNotified = true; _tray.Balloon($"새 버전 {info.Version.ToString(3)}이 나왔어요. 설정에서 업데이트할 수 있어요."); }
+                        return;
+                    }
+                    _updFile = file;
+                    UpdState("ready", info);
+                    if (install) TryApplyUpdate(true);
+                    else if (auto) TryApplyUpdate(false);
+                }));
+            });
+        }
+
+        /// <summary>
+        /// 받아 둔 설치 파일로 업데이트: 프로그램을 끄고, 잠금이 풀린 뒤 설치 파일을 조용히 실행 → 설치 뒤 다시 켜진다.
+        /// 자동일 때는 공문 창·지정·과제카드 작업이 없고 패널도 닫혀 있을 때만 (하던 일·고치던 명단이 날아가지 않게).
+        /// </summary>
+        private void TryApplyUpdate(bool userAsked)
+        {
+            if (_updFile == null || !File.Exists(_updFile)) { _updFile = null; UpdState("idle"); return; }
+            bool working = _running || _pendingOpen != null || _tkRunning || _bodyBusy;
+            if (userAsked && working)
+            {
+                _panel.Post(new { type = "error", message = "지정하는 중이에요. 끝난 뒤 다시 눌러 주세요." });
+                return;
+            }
+            if (!userAsked && (working || _active != IntPtr.Zero || _panel.IsVisible)) return;
+
+            Log.Info("update.apply", userAsked);
+            UpdState("installing", _update);
+            PendingInstall = _updFile;
+            _tray.Balloon("새 버전으로 업데이트해요. 잠시 뒤 다시 켜져요.");
+            System.Windows.Application.Current.Shutdown();
+        }
+
+        private void UpdState(string state, UpdateInfo info = null, string message = null)
+        {
+            _updState = new
+            {
+                type = "update",
+                state,
+                current = Version,
+                latest = (info ?? _update)?.Version.ToString(3),
+                message,
+            };
+            _panel?.Post(_updState);
+        }
+
+        private void ShowPanelFromTray()
+        {
+            if (_active != IntPtr.Zero && NativeUi.IsWindow(_active)) _panel.DockTo(_active, makeRoom: true);
+            else if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin)) { _webHiddenByUser = false; _panel.DockTo(_webWin); RefreshList(true); }
+            else { _panel.ShowStandalone(); if (ListMode) RefreshList(true); }
+        }
+
+        // ── 크롬 목록에서 배부 (주무관: 접수대기, 교감: 결재대기) ──────
+
+        /// <summary>역할별 목록 화면: 주무관 = receipt(접수대기), 교감 = sanctn(결재대기), 그 밖은 null</summary>
+        private string ListPageKey =>
+            _data.Settings.Role == "clerk" ? "receipt"
+            : _data.Settings.Role == "vp" || _data.Settings.Role == "head" ? "sanctn" : null;
+
+        /// <summary>목록에서 배부하는 역할이고 그 목록 설정이 있는가</summary>
+        private bool ListMode => !_demo && _web != null && _web.Page(ListPageKey) != null;
+
+        /// <summary>지금 에듀파인 크롬 창이 앞에 있고, 공문 창·지정 작업이 없는가</summary>
+        private bool WebFgActive()
+        {
+            if (!ListMode || _running || _pendingOpen != null) return false;
+            if (_active != IntPtr.Zero && NativeUi.IsWindow(_active)) return false;
+            return _web.IsEdufineWindow(NativeUi.GetForegroundWindow());
+        }
+
+        /// <summary>
+        /// 목록을 읽어 UI로 보낸다. force = 사용자가 [새로 읽기]를 눌렀거나 공문 창을 닫은 뒤 (못 읽어도 알려 줌).
+        /// UIA는 작업 스레드 풀(MTA)에서 읽는다. 제목·이름은 로그에 남기지 않는다.
+        /// </summary>
+        private void RefreshList(bool force)
+        {
+            if (!ListMode) return;
+            if (Interlocked.Exchange(ref _webBusy, 1) == 1) return;
+            IntPtr only = force ? IntPtr.Zero : NativeUi.GetForegroundWindow();
+            string pageKey = ListPageKey;
+            if (force) _panel.Post(new { type = "list:reading" });
+            Task.Run(() =>
+            {
+                WebListResult res;
+                try { res = _web.Read(pageKey, only); }
+                catch (Exception) { Log.Warn("list.read_failed"); res = new WebListResult(); }
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    Interlocked.Exchange(ref _webBusy, 0);
+                    if (pageKey != ListPageKey) return;   // 읽는 사이 역할이 바뀜
+                    if (!res.OnPage)
+                    {
+                        if (force) _panel.Post(new { type = "list", page = pageKey, state = res.Window == IntPtr.Zero ? "noBrowser" : "notOnPage", rows = new object[0] });
+                        return;
+                    }
+                    _webWin = res.Window;
+                    _webRows = res.Rows;
+                    string sig = string.Join("\n", res.Rows.Select(r => r.Key));
+                    bool changed = sig != _webSig;
+                    if (changed) { _webSig = sig; _webHiddenByUser = false; Log.Info("list.read", res.Rows.Count); }
+                    if (changed || force)
+                        _panel.Post(new { type = "list", page = pageKey, state = "ok", rows = res.Rows.Select(RowDto).ToList() });
+                    bool cardOpen = _active != IntPtr.Zero && NativeUi.IsWindow(_active);
+                    if (!cardOpen && !_running && !_webHiddenByUser && (changed || force || _panel.DockedTo != _webWin))
+                        _panel.DockTo(_webWin);
+                }));
+            });
+        }
+
+        private static object RowDto(WebRow r) => new
+        {
+            key = r.Key, title = r.Title, docNo = r.DocNo, dept = r.Dept, drafter = r.Drafter, received = r.Received, kind = r.Kind ?? "",
+        };
+
+        private WebRow RowOf(JObject m)
+        {
+            string key = (string)m["key"];
+            return key == null ? null : _webRows.FirstOrDefault(r => r.Key == key);
+        }
+
+        /// <summary>목록에서 [열어서 볼게요]: 제목만 눌러 공문 창을 연다 (그다음은 평소 흐름).</summary>
+        private void OnListOpen(JObject m)
+        {
+            if (_running || _pendingOpen != null || !ListMode) return;
+            var row = RowOf(m);
+            if (row == null) { _panel.Post(new { type = "error", message = "목록이 바뀌었어요. 목록을 새로 읽어 주세요." }); return; }
+            IntPtr win = _webWin;
+            string pageKey = ListPageKey;
+            Task.Run(() =>
+            {
+                try { _web.RefreshAndOpen(pageKey, win, row); Log.Info("list.open"); }
+                catch (StopException ex) { _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "error", message = ex.UserMessage }))); }
+                catch (Exception) { Log.Warn("list.open_failed"); _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "error", message = "공문을 열지 못했어요. 제목을 직접 눌러 주세요." }))); }
+            });
+        }
+
+        /// <summary>
+        /// 목록에서 [지정]: ① 이미 열린 같은 공문 창이 있으면 그 창, 없으면 제목 링크를 눌러 연다
+        /// ② 창 감시가 그 종류(접수대기·결재대기)의 공문 창을 알아채면 제목이 같은지 확인 ③ 결재경로 지정.
+        /// [접수]·[결재올림]은 누르지 않는다.
+        /// </summary>
+        private void OnListAssign(JObject m)
+        {
+            if (_running || _pendingOpen != null) return;
+            if (!ListMode && !_demo) return;
+            var row = _demo ? new WebRow { Title = "", DocNo = "" } : RowOf(m);
+            if (row == null) { _panel.Post(new { type = "error", message = "목록이 바뀌었어요. 목록을 새로 읽어 주세요." }); return; }
+            var plan = BuildPlan(m);
+            if (plan == null) return;
+            var record = m["record"]?.ToObject<HistoryRecord>();
+            _running = true;
+            Log.Info("app.list_assign_start", plan.People.Count, plan.StopBeforeConfirm);
+            OpenStep("running");
+            if (_demo) { _ = DemoListAssignAsync(plan, record); return; }
+
+            string pageKey = ListPageKey;
+            bool receiptCard = _web.Page(pageKey).ReceiptCard;
+            _pendingOpen = new ListOpen { Row = row, ReceiptCard = receiptCard, Plan = plan, Record = record };
+            _openTimer?.Stop();
+            _openTimer = new DispatcherTimer(DispatcherPriority.Normal, _ui) { Interval = TimeSpan.FromMilliseconds(_sel.WebList.OpenTimeoutMs) };
+            _openTimer.Tick += (s, e) =>
+            {
+                _openTimer.Stop();
+                if (_pendingOpen == null) return;
+                _pendingOpen = null;
+                OpenStep("stopped");
+                Stopped("list.open", StopCode.VerifyTimeout, "공문 창이 열리지 않았어요. 크롬에 알림창이 떴는지 확인하고, 제목을 직접 눌러 열어 주세요.", null);
+            };
+            _openTimer.Start();
+
+            IntPtr win = _webWin;
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    // 이미 열려 있는 같은 공문 창이 있으면 그 창을 쓴다 (같은 공문을 두 번 열지 않음)
+                    var wins = new WxsWindows(_sel);
+                    var reader = new DocCardReader(_sel);
+                    var open = wins.FindDocCards().FirstOrDefault(c =>
+                        _sel.DocCard.IsReceiptUrl(c.Page.Url) == receiptCard && SameTitle(reader.Read(c.Page).Title, row.Title));
+                    if (open != null)
+                    {
+                        _ui.BeginInvoke(new Action(() => StartListAssign(open.TopHwnd, null)));
+                        return;
+                    }
+                    // UIA Invoke는 MTA 스레드에서
+                    Task.Run(() => _web.RefreshAndOpen(pageKey, win, row)).GetAwaiter().GetResult();
+                    Log.Info("list.open");
+                }
+                catch (StopException ex)
+                {
+                    _ui.BeginInvoke(new Action(() => FailListOpen(ex.Code, ex.UserMessage)));
+                }
+                catch (Exception)
+                {
+                    Log.Warn("list.open_failed");
+                    _ui.BeginInvoke(new Action(() => FailListOpen(StopCode.Unexpected, "공문을 열지 못했어요. 제목을 직접 눌러 열어 주세요.")));
+                }
+            }) { IsBackground = true, Name = "gh-list-open" };
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+        }
+
+        private void FailListOpen(StopCode code, string message)
+        {
+            if (_pendingOpen == null) return;
+            _pendingOpen = null;
+            _openTimer?.Stop();
+            OpenStep("stopped");
+            Stopped("list.open", code, message, null);
+        }
+
+        /// <summary>'공문 여는 중' 단계 표시 (지정 단계들 앞의 0번)</summary>
+        private void OpenStep(string state) =>
+            _panel.Post(new { type = "assign:step", step = new { index = 0, total = 0, label = "공문 여는 중", state } });
+
+        /// <summary>공백 차이는 무시하고 제목이 같은가</summary>
+        internal static bool SameTitle(string a, string b)
+        {
+            string N(string s) => string.Join(" ", (s ?? "").Split(new[] { ' ', '\t', '\r', '\n', ' ' }, StringSplitOptions.RemoveEmptyEntries));
+            string x = N(a), y = N(b);
+            return x.Length > 0 && x == y;
+        }
+
+        /// <summary>UI 스레드. 기다리던 공문 창이 열렸다 → 그 창에서 결재경로 지정을 시작한다.</summary>
+        private void StartListAssign(IntPtr hwnd, object dto)
+        {
+            var p = _pendingOpen;
+            if (p == null) return;
+            _pendingOpen = null;
+            _openTimer?.Stop();
+            _active = hwnd;
+            _activeCardId = CardId(hwnd);
+            _activeDoc = dto;
+            _activeBody = null;
+            _panel.DockTo(hwnd, makeRoom: true);
+            _panel.Post(new { type = "list:opened", cardId = _activeCardId });
+            OpenStep("done");
+            _assignPlan = p.Plan;
+            var th = new Thread(() => RunAssign(hwnd, p.Plan, p.Record, 1)) { IsBackground = true, Name = "gh-assign" };
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start();
+        }
+
+        // ── 창 감시 이벤트 ───────────────────────────────────────
+
+        /// <summary>작업 스레드(STA)에서 호출됨. 정보 읽기는 여기서(같은 아파트에서) 한다.</summary>
+        private void OnCardOpened(WxsScreen card, long readyMs)
+        {
+            IntPtr hwnd = card.TopHwnd;
+            string id = CardId(hwnd);
+            // 접수대기(접수 전) 공문은 주무관만 배부한다. 다른 역할은 결재대기 공문에서만 돕는다.
+            bool receipt = _sel.DocCard.IsReceiptUrl(card.Page.Url);
+
+            // 목록에서 [지정]을 눌러 열기를 기다리던 공문인가 → 제목을 확인하고 바로 결재경로 지정
+            WebRow want = null;
+            bool wantReceipt = false;
+            _ui.Invoke(new Action(() => { want = _pendingOpen?.Row; wantReceipt = _pendingOpen?.ReceiptCard ?? false; }));
+            if (want != null && receipt == wantReceipt)
+            {
+                DocInfo got = null;
+                try { got = new DocCardReader(_sel).Read(card.Page); } catch (Exception) { Log.Warn("app.read_failed"); }
+                bool same = got != null && SameTitle(got.Title, want.Title);
+                Log.Info("list.card_opened", (int)readyMs, same);
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    if (_pendingOpen == null || _pendingOpen.Row != want) return;
+                    if (same) { StartListAssign(hwnd, DocDto(got, receipt)); return; }
+                    FailListOpen(StopCode.PreconditionFailed, "열린 공문 창이 목록에서 고른 공문과 달라서 지정하지 않고 멈췄어요. 공문 창을 확인해 주세요.");
+                }));
+                return;
+            }
+
+            bool busy = false;
+            _ui.Invoke(new Action(() =>
+            {
+                if (receipt && _data.Settings.Role != "clerk") { busy = true; return; }
+                if (_running) { busy = true; return; }   // 지정 중에는 다른 공문으로 바꾸지 않음
+                _active = hwnd;
+                _activeCardId = id;
+                _activeDoc = null;
+                _panel.Post(new { type = "doc:reading", cardId = id });
+                _panel.DockTo(hwnd, makeRoom: true);
+            }));
+            if (busy) return;
+
+            DocInfo info;
+            try { info = new DocCardReader(_sel).Read(card.Page); }
+            catch (Exception) { Log.Warn("app.read_failed"); return; }
+            object dto = DocDto(info, receipt);
+            Log.Info("app.doc_read", (int)info.ElapsedMs, info.Missing.Count, receipt);
+
+            bool readBody = _data.Settings.AutoBody;
+            _ui.Invoke(new Action(() =>
+            {
+                if (_active != hwnd) { readBody = false; return; }
+                _activeDoc = dto;
+                _activeBody = null;
+                _panel.Post(new { type = "doc", cardId = id, info = dto });
+                if (readBody && !_running) { _bodyBusy = true; _panel.Post(new { type = "doc:body", cardId = id, state = "reading" }); }
+                else readBody = false;
+            }));
+            if (!readBody) return;
+
+            // 본문 읽기 ([본문복사] → 클립보드 → 복원). 이 스레드(STA)에서 한다.
+            BodyResult body;
+            try { body = new BodyReader(_sel, new WxsWindows(_sel), _rules).Read(card); }
+            catch (Exception) { body = new BodyResult { Ok = false, FailCode = "body.error", UserMessage = "본문을 읽지 못했어요." }; }
+            _ui.BeginInvoke(new Action(() =>
+            {
+                _bodyBusy = false;
+                if (_active != hwnd) return;
+                _activeBody = new { type = "doc:body", cardId = id, state = body.Ok ? "ok" : "failed", text = body.Ok ? body.Text : null, message = body.UserMessage };
+                _panel.Post(_activeBody);
+                if (!body.ClipboardRestored)
+                    _panel.Post(new { type = "error", message = "본문을 읽은 뒤 원래 클립보드 내용을 되돌리지 못했어요. 복사해 둔 내용이 있었다면 다시 복사해 주세요." });
+            }));
+        }
+
+        private void OnCardClosed(IntPtr h)
+        {
+            if (h != _active) return;
+            if (_running) return; // 시나리오가 스스로 '창 닫힘'으로 멈춘다
+            _panel.Post(new { type = "doc:closed", cardId = _activeCardId });
+            _active = IntPtr.Zero;
+            _activeCardId = null;
+            _activeDoc = null;
+            _activeBody = null;
+            // 주무관·교감: [접수]·[결재올림] 뒤 공문 창을 닫으면 크롬 목록 옆으로 돌아가 목록을 새로 읽는다
+            if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin) && !_webHiddenByUser)
+            {
+                _panel.DockTo(_webWin);
+                RefreshList(true);
+                return;
+            }
+            _panel.HidePanel();
+        }
+
+        /// <summary>훅 스레드에서 호출됨. UI 스레드로 한 번만 넘긴다(쌓이지 않게).</summary>
+        private void OnCardMoved(IntPtr h)
+        {
+            if (Interlocked.Exchange(ref _moveQueued, 1) == 1) return;
+            _ui.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+            {
+                Interlocked.Exchange(ref _moveQueued, 0);
+                if (_panel.DockedTo != IntPtr.Zero) _panel.Reposition();
+            }));
+        }
+
+        private void OnForeground(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+        {
+            if (hwnd != IntPtr.Zero && hwnd == _panel.DockedTo) _panel.BringAboveCard();
+            if (_webTimer != null && WebFgActive()) RefreshList(false);
+        }
+
+        // ── UI 메시지 ───────────────────────────────────────────
+
+        private void OnUiMessage(JObject m)
+        {
+            try
+            {
+                switch ((string)m["type"])
+                {
+                    case "ready": OnUiReady(); break;
+                    case "assign": OnAssign(m); break;
+                    case "staff:save":
+                        _data.SaveStaff(m["staff"]?.ToObject<List<StaffMember>>() ?? new List<StaffMember>());
+                        _panel.Post(new { type = "staff:saved", staff = _data.Staff });
+                        break;
+                    case "settings:save":
+                        _data.SaveSettings(m["settings"]?.ToObject<AppSettings>());
+                        _panel.Post(new { type = "settings:saved", settings = _data.Settings });
+                        _panel.Post(new { type = "history:saved", history = _data.History });
+                        // 역할이 바뀌면 읽을 목록 화면도 바뀐다
+                        _webSig = null; _webRows = new List<WebRow>();
+                        if (ListMode) RefreshList(true);
+                        break;
+                    case "update:check": CheckUpdate(true, false); break;
+                    case "update:install": CheckUpdate(true, true); break;
+                    case "history:clear":
+                        _data.ClearHistory();
+                        _panel.Post(new { type = "history:saved", history = _data.History });
+                        _panel.Post(new { type = "tkcrd:history", records = _data.TaskCards });
+                        break;
+                    case "history:add":
+                        // 배부하지 않고 처리한 공문 (직접 처리·게시 종결·내 업무). 제목 낱말만 들어 있다.
+                        _data.AddHistory(m["record"]?.ToObject<HistoryRecord>());
+                        _panel.Post(new { type = "history:saved", history = _data.History });
+                        break;
+                    case "history:import":
+                    {
+                        int n = _data.ImportRegisterHistory(m["records"]?.ToObject<List<HistoryRecord>>() ?? new List<HistoryRecord>());
+                        Log.Info("app.register_imported", n);
+                        _panel.Post(new { type = "history:saved", history = _data.History });
+                        break;
+                    }
+                    case "register:open": OpenRegister(); break;
+                    case "staff:import": ImportRoster(); break;
+                    case "attach:open": OpenAttachments(m); break;
+                    case "panel:hide":
+                        if (_panel.DockedTo != IntPtr.Zero && _panel.DockedTo == _webWin) _webHiddenByUser = true;
+                        _panel.HidePanel();
+                        break;
+                    case "list:refresh": RefreshList(true); break;
+                    case "list:open": OnListOpen(m); break;
+                    case "list:assign": OnListAssign(m); break;
+                    case "finish:read": OnFinishRead(m); break;
+                    case "finish:process": OnFinishProcess(m); break;
+                    case "tkcrd:open": OnTaskCardOpen(m); break;
+                    case "tkcrd:apply": OnTaskCardApply(m); break;
+                    case "tkcrd:learn":
+                        // 사람이 과제카드 창에서 직접 고른 카드 (제목 낱말과 카드만)
+                        _data.AddTaskCard(m["record"]?.ToObject<TaskCardRecord>());
+                        _panel.Post(new { type = "tkcrd:history", records = _data.TaskCards });
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("app.ui_message_failed");
+                _panel.Post(new { type = "error", message = ex is StoreException || ex is IOException
+                    ? "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."
+                    : "요청을 처리하지 못했어요." });
+            }
+        }
+
+        private void OnUiReady()
+        {
+            _panel.ClearPending();
+            _panel.Post(new { type = "init", version = Version, demo = _demo, staff = _data.Staff, history = _data.History, settings = _data.Settings, dict = _deptDict, duty = _dutyDict, taskCards = _data.TaskCards, taskCardOn = _demo || _sel.TaskCard != null });
+            if (_tkList != null) _panel.Post(_tkList);
+            if (_updState != null) _panel.Post(_updState);
+            if (_demo) _panel.Post(new { type = "list", page = _data.Settings.Role == "vp" ? "sanctn" : "receipt", state = "ok", rows = Demo.ListRows(_data.Settings.Role == "vp") });
+            else if (ListMode && _webSig != null) _panel.Post(new { type = "list", page = ListPageKey, state = "ok", rows = _webRows.Select(RowDto).ToList() });
+            if (_demo && _activeCardId == null)
+            {
+                _ = DemoOpenCardAsync();
+                return;
+            }
+            if (_activeDoc != null)
+            {
+                _panel.Post(new { type = "doc", cardId = _activeCardId, info = _activeDoc });
+                if (_activeBody != null) _panel.Post(_activeBody);
+                else if (_bodyBusy) _panel.Post(new { type = "doc:body", cardId = _activeCardId, state = "reading" });
+            }
+            else if (_activeCardId != null) _panel.Post(new { type = "doc:reading", cardId = _activeCardId });
+        }
+
+        private void OnAssign(JObject m)
+        {
+            if (_running) return;
+            if (_bodyBusy)
+            {
+                // 본문복사 알림과 결재선 지정이 겹치면 지정이 멈추므로 기다린다
+                _panel.Post(new { type = "error", message = "본문을 읽는 중이에요. 잠시 뒤 다시 눌러 주세요." });
+                return;
+            }
+            string cardId = (string)m["cardId"];
+            if (cardId == null || cardId != _activeCardId)
+            {
+                _panel.Post(new { type = "error", message = "공문 창이 바뀌었어요. 공문을 다시 열어 주세요." });
+                return;
+            }
+
+            var plan = BuildPlan(m);
+            if (plan == null) return;
+
+            var record = m["record"]?.ToObject<HistoryRecord>();
+            _running = true;
+            Log.Info("app.assign_start", plan.People.Count, plan.StopBeforeConfirm);
+
+            if (_demo) { _ = DemoAssignAsync(plan, record); return; }
+
+            IntPtr hwnd = _active;
+            var th = new Thread(() => RunAssign(hwnd, plan, record, 0)) { IsBackground = true, Name = "gh-assign" };
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start();
+        }
+
+        /// <summary>UI가 보낸 사람들로 결재선 계획을 만든다. 문제가 있으면 멈춤을 알리고 null.</summary>
+        private ApprovalLinePlan BuildPlan(JObject m)
+        {
+            var plan = new ApprovalLinePlan
+            {
+                // [확인] 자동 여부는 UI가 보낸 값이 아니라 저장된 설정을 따른다
+                StopBeforeConfirm = !_data.Settings.AutoConfirm,
+                People = (m["people"] as JArray ?? new JArray()).Select(p => new LinePerson
+                {
+                    UserId = ((string)p["userId"] ?? "").Trim(),
+                    ExpectedTitle = (string)p["expectedTitle"],
+                    StaffKey = (string)p["key"] ?? "",
+                    Role = (string)p["role"] == "Handler" ? LineRole.Handler : LineRole.Manager,
+                }).ToList(),
+            };
+            _assignPlan = plan;
+            // 명단에 없는 사람은 지정하지 않음. 사용자ID가 없는 사람은 명단의 이름으로 찾는다.
+            for (int i = 0; i < plan.People.Count; i++)
+            {
+                var p = plan.People[i];
+                StaffMember s = p.HasUserId
+                    ? _data.Staff.FirstOrDefault(x => string.Equals(x.UserId, p.UserId, StringComparison.OrdinalIgnoreCase))
+                    : _data.Staff.FirstOrDefault(x => string.IsNullOrEmpty(x.UserId) && AppData.KeyOf(x) == p.StaffKey);
+                if (s == null)
+                {
+                    Stopped("plan", StopCode.PreconditionFailed, "담당자 명단에 없는 사람이 있어서 멈췄어요.", null);
+                    return null;
+                }
+                p.StaffKey = AppData.KeyOf(s);
+                if (p.HasUserId) continue;
+                p.SearchName = s.Name;
+                // 명단 안에서 이미 이름이 같은 사람이 있으면 에듀파인에서도 가려낼 수 없으니 ID부터 받는다
+                if (_data.Staff.Count(x => x != s && x.Name == s.Name) > 0)
+                {
+                    Stopped("plan", StopCode.Ambiguous,
+                        $"{i + 1}번째 사람과 이름이 같은 사람이 명단에 있어요. 담당자 탭에서 이 사람의 에듀파인 사용자ID를 넣어 주세요.", null, i);
+                    return null;
+                }
+            }
+            string invalid = plan.Validate();
+            if (invalid != null) { Stopped("plan", StopCode.PreconditionFailed, invalid, null); return null; }
+            return plan;
+        }
+
+        /// <summary>작업 스레드(STA). 카드를 이 스레드에서 다시 찾아서 시나리오를 돌린다.
+        /// offset: 앞에 붙은 단계 수 ('공문 여는 중' 단계가 있으면 1)</summary>
+        private void RunAssign(IntPtr hwnd, ApprovalLinePlan plan, HistoryRecord record, int offset)
+        {
+            try
+            {
+                var wins = new WxsWindows(_sel);
+                var card = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == hwnd);
+                if (card == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못해서 멈췄어요.");
+
+                // 주무관이 접수대기 공문에서 지정하면 결재경로 [확인] 뒤 [접수]까지 누른다
+                bool pressReceipt = _data.Settings.Role == "clerk" && _sel.DocCard.IsReceiptUrl(card.Page.Url) && !plan.StopBeforeConfirm;
+                // 교감·부장이 결재대기 공문에서 지정하면 결재경로 [확인] 뒤 [문서처리] → 문서처리 창(결재) [확인]까지
+                string role = _data.Settings.Role;
+                bool pressSanctn = !pressReceipt && (role == "vp" || role == "head") && !plan.StopBeforeConfirm
+                                   && SanctnFinish.Applicable(_sel, card);
+                var guard = new AlertGuard(wins, _rules);
+                var sc = new ApprovalLineScenario(_sel, wins, guard);
+                int lineTotal = 0;
+                sc.Progress += e =>
+                {
+                    lineTotal = e.Total;
+                    int extra = pressReceipt || pressSanctn ? 2 : 0;
+                    _ui.BeginInvoke(new Action(() => _panel.Post(new
+                    {
+                        type = "assign:step",
+                        step = new { index = e.Index + offset, total = e.Total + offset + extra, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() },
+                    })));
+                };
+                var r = sc.Run(card, plan);
+                bool received = false;
+                if (pressReceipt && r.Applied)
+                {
+                    var rp = new ReceiptPress(_sel, wins, guard);
+                    rp.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new
+                    {
+                        type = "assign:step",
+                        step = new { index = lineTotal + offset + e.Index, total = lineTotal + offset + e.Total, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() },
+                    })));
+                    rp.Run(card);
+                    received = true;
+                }
+                else if (pressSanctn && r.Applied)
+                {
+                    var sf = new SanctnFinish(_sel, wins, guard);
+                    sf.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new
+                    {
+                        type = "assign:step",
+                        step = new { index = lineTotal + offset + e.Index, total = lineTotal + offset + e.Total, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() },
+                    })));
+                    sf.Run(card);
+                    received = true;   // 끝까지 처리함 (UI·일괄 배부에서는 '마침'으로 본다)
+                }
+                _ui.BeginInvoke(new Action(() => Finished(r.Applied, r.StoppedBeforeConfirm, guard.AutoHandled, r.ElapsedMs, record, received)));
+            }
+            catch (StopException ex)
+            {
+                _ui.BeginInvoke(new Action(() => Stopped(ex.StepCode, ex.Code, ex.UserMessage, ex.Detail, ex.PersonIndex)));
+            }
+            catch (Exception)
+            {
+                Log.Error("app.assign_unexpected");
+                _ui.BeginInvoke(new Action(() => Stopped(null, StopCode.Unexpected, "예상하지 못한 오류로 멈췄어요.", null)));
+            }
+        }
+
+        /// <summary>지금(또는 방금) 돌린 결재선 계획. 멈춘 사람의 열쇠·이름 검색으로 알아낸 ID를 꺼낼 때 씀.</summary>
+        private ApprovalLinePlan _assignPlan;
+
+        /// <summary>
+        /// 이름 검색으로 알아낸 사용자ID를 명단에 저장한다 (다음부터는 ID로 바로 찾음).
+        /// 지정이 끝까지 가지 못하고 멈춰도, 찾은 사람의 ID는 맞으므로 저장한다. 이름·ID는 로그에 남기지 않는다.
+        /// </summary>
+        private Dictionary<string, string> SaveLearnedIds()
+        {
+            var plan = _assignPlan;
+            var moved = new Dictionary<string, string>();
+            if (plan == null || _demo) return moved;
+            var learned = plan.People
+                .Where(p => p.ResolvedByName && p.HasUserId && !string.IsNullOrEmpty(p.StaffKey))
+                .GroupBy(p => p.StaffKey)
+                .ToDictionary(g => g.Key, g => g.First().UserId.Trim());
+            if (learned.Count == 0) return moved;
+            try
+            {
+                moved = _data.LearnUserIds(learned);
+                Log.Info("app.ids_learned", moved.Count);
+                if (moved.Count > 0)
+                {
+                    _panel.Post(new { type = "staff:saved", staff = _data.Staff });
+                    _panel.Post(new { type = "history:saved", history = _data.History });
+                    _panel.Post(new { type = "settings:saved", settings = _data.Settings });
+                }
+            }
+            catch (Exception) { Log.Warn("app.ids_learn_failed"); }
+            return moved;
+        }
+
+        private void Finished(bool applied, bool beforeConfirm, List<string> alerts, long ms, HistoryRecord record, bool received = false)
+        {
+            _running = false;
+            var moved = SaveLearnedIds();
+            try
+            {
+                if (record != null && record.HandlerId != null && moved.TryGetValue(record.HandlerId, out var nk)) record.HandlerId = nk;
+                _data.AddHistory(record);
+                _panel.Post(new { type = "history:saved", history = _data.History });
+            }
+            catch (Exception) { Log.Warn("app.history_save_failed"); }
+            _panel.Post(new { type = "assign:done", result = new { applied, stoppedBeforeConfirm = beforeConfirm, alerts, ms, received } });
+            EnsureVisibleAfterRun();
+        }
+
+        private void Stopped(string step, StopCode code, string message, string detail, int personIndex = -1)
+        {
+            _running = false;
+            var moved = SaveLearnedIds();
+            // 누구 때문에 멈췄는지 (담당자 탭에서 그 사람을 바로 보여 주려고). 이 사이에 ID를 배웠으면 새 열쇠로.
+            var plan = _assignPlan;
+            string personKey = plan != null && personIndex >= 0 && personIndex < plan.People.Count ? plan.People[personIndex].StaffKey : null;
+            if (personKey != null && moved.TryGetValue(personKey, out var nk)) personKey = nk;
+            _panel.Post(new { type = "assign:stopped", stop = new { message, step = step ?? "", code = code.ToString(), detail, personKey } });
+            EnsureVisibleAfterRun();
+        }
+
+        /// <summary>지정 중 공문 창이 닫혔으면 결과를 볼 수 있게 패널을 단독 창으로 띄운다.</summary>
+        private void EnsureVisibleAfterRun()
+        {
+            if (_demo) return;
+            if (_active != IntPtr.Zero && NativeUi.IsWindow(_active)) { _panel.Reposition(); return; }
+            _active = IntPtr.Zero;
+            // 목록에서 배부하던 중이면(접수 뒤 공문 창이 닫힘) 크롬 목록 옆으로 — 일괄 배부 중 패널이 튀지 않게, 포커스도 빼앗지 않음
+            if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin)) { _panel.DockTo(_webWin); return; }
+            _panel.ShowStandalone();
+        }
+
+        // ── 과제카드 편철 ───────────────────────────────────────
+
+        private static void RunSta(string name, Action work)
+        {
+            var th = new Thread(() =>
+            {
+                try { work(); }
+                catch (Exception) { Log.Error(name + ".unexpected"); }
+            }) { IsBackground = true, Name = name };
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start();
+        }
+
+        /// <summary>
+        /// 과제카드 창이 떴다 (사람이 돋보기를 눌렀거나 [과제카드 추천받기]). 목록을 읽어 UI로 보낸다.
+        /// 카드 이름·공문 제목은 메모리로만 넘기고 로그에 남기지 않는다.
+        /// </summary>
+        private void OnTaskCardOpened(IntPtr dlg, IntPtr owner)
+        {
+            if (_tkRunning || _running) return;   // 편철·지정 중에 연 창은 그 시나리오가 다룬다
+            IntPtr card = owner != IntPtr.Zero && NativeUi.IsWindow(owner) ? owner : _active;
+            if (card == IntPtr.Zero) return;
+            _tkDlg = dlg;
+            _tkCard = card;
+            _tkList = null;
+            string cardId = CardId(card);
+            _panel.Post(new { type = "tkcrd:reading", cardId });
+            if (_panel.DockedTo != card) _panel.DockTo(card, makeRoom: true);
+
+            var dc = _sel.DocCard;
+            RunSta("gh-tkcrd-read", () =>
+            {
+                var wins = new WxsWindows(_sel);
+                var doc = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                var screen = TaskCardScenario.FindDialog(_sel, wins, card);
+                if (screen != null && screen.TopHwnd != dlg) screen = null;
+                string title = doc?.Page.Text(dc.Id("title")) ?? "";
+                string dept = doc?.Page.Text(dc.Id("origDraftDept")) ?? "";
+                string before = doc?.Page.Text(dc.Id("taskCardInfo")) ?? "";
+                var rows = screen == null ? null : TaskCardScenario.ReadCards(_sel, screen, _sel.Timeouts.OpenDialogMs * 2, _sel.Timeouts.PollMs);
+                Log.Info("tkcrd.read", rows?.Count ?? -1);
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    if (_tkDlg != dlg) return;
+                    _tkBefore = before;
+                    if (rows == null)
+                    {
+                        _panel.Post(new { type = "tkcrd:failed", cardId, message = "과제카드 목록을 읽지 못했어요. 과제카드 창에서 직접 골라 주세요." });
+                        return;
+                    }
+                    _tkList = new
+                    {
+                        type = "tkcrd:list", cardId, title, origDept = dept, current = before,
+                        cards = rows.Select(r => new { id = r.Id, name = r.Name, period = r.Period }).ToList(),
+                    };
+                    _panel.Post(_tkList);
+                }));
+            });
+        }
+
+        private void OnTaskCardClosed(IntPtr h)
+        {
+            if (h != _tkDlg) return;
+            IntPtr card = _tkCard;
+            string before = _tkBefore ?? "";
+            _tkDlg = IntPtr.Zero;
+            _tkList = null;
+            if (_tkRunning || h == _tkSelfClosed) return;   // 편철 시나리오가 닫은 창
+            string cardId = CardId(card);
+            _panel.Post(new { type = "tkcrd:closed", cardId });
+            // 사람이 직접 골라 [확인]했으면 그 카드를 배운다 (문서관리카드의 과제카드 칸이 바뀌었는지)
+            var dc = _sel.DocCard;
+            RunSta("gh-tkcrd-after", () =>
+            {
+                string now = null;
+                var wins = new WxsWindows(_sel);
+                Waiter.Until(() =>
+                {
+                    var doc = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                    if (doc == null) return true;
+                    now = doc.Page.Text(dc.Id("taskCardInfo"));
+                    return now != null && now != before;
+                }, 2000, 150);
+                if (string.IsNullOrWhiteSpace(now) || now == before) return;
+                _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "tkcrd:picked", cardId, text = now })));
+            });
+        }
+
+        /// <summary>[과제카드 추천받기]: 문서관리카드의 돋보기를 눌러 과제카드 창을 연다 (그다음은 창 감지 흐름).</summary>
+        private void OnTaskCardOpen(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            if (_demo) { _ = DemoTaskCardListAsync(cardId); return; }
+            if (_running || _tkRunning) return;
+            if (_tkDlg != IntPtr.Zero && NativeUi.IsWindow(_tkDlg))
+            {
+                if (_tkList != null) _panel.Post(_tkList);
+                return;
+            }
+            IntPtr card = _active;
+            if (card == IntPtr.Zero || cardId != CardId(card))
+            {
+                _panel.Post(new { type = "error", message = "공문 창이 바뀌었어요. 공문을 다시 열어 주세요." });
+                return;
+            }
+            var dc = _sel.DocCard;
+            RunSta("gh-tkcrd-open", () =>
+            {
+                var doc = new WxsWindows(_sel).FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                string problem = null;
+                if (doc == null) problem = "공문 창을 찾지 못했어요.";
+                else if (!doc.Page.Exists(dc.Id("chooseTaskCard"))) problem = "이 공문 창에는 과제카드 돋보기가 없어요. 접수한 뒤에 다시 눌러 주세요.";
+                else
+                {
+                    // 공문 창을 막 연 뒤에는 에듀파인의 돋보기 함수가 창을 띄우지 않고 조용히 끝날 때가 있다.
+                    // 클릭 스크립트가 '끝났는데' 창이 없을 때만 잠시 뒤 다시 누른다 (모달은 동기라, 창이 떠 있으면 끝나지 않음
+                    // → 두 번 열지 않음). 알림창이 뜨면 누르지 않고 알린다.
+                    var wins = new WxsWindows(_sel);
+                    var guard = new AlertGuard(wins, _rules);
+                    try
+                    {
+                        for (int attempt = 1; attempt <= 4 && problem == null; attempt++)
+                        {
+                            var sw = System.Diagnostics.Stopwatch.StartNew();
+                            string token = doc.Page.PostClick(dc.Id("chooseTaskCard"));
+                            Log.Info("tkcrd.open", attempt);
+                            bool? ran = null;
+                            bool opened = false;
+                            // 창이 뜨거나, 클릭 스크립트가 (창 없이) 끝날 때까지 기다린다. 모달이 뜨면 스크립트는 창이 닫힐 때까지 끝나지 않는다.
+                            Waiter.Until(() =>
+                            {
+                                if (!doc.IsAlive) { problem = "공문 창이 닫혔어요."; return true; }
+                                if (TaskCardScenario.FindDialog(_sel, wins, card) != null) { opened = true; return true; }
+                                if (guard.Current().Count > 0) { problem = "알림창이 떠서 과제카드 창을 열지 못했어요. 알림 내용을 확인해 주세요."; return true; }
+                                ran = doc.Page.PostResult(token);
+                                if (ran != null)
+                                {
+                                    // 끝났는데 창이 없음 → 창이 막 만들어지는 중일 수 있어 잠깐 더 본다
+                                    if (Waiter.Until(() => TaskCardScenario.FindDialog(_sel, wins, card) != null, 800, 100)) opened = true;
+                                    return true;
+                                }
+                                return false;
+                            }, 12000, 100);
+                            Log.Info(opened ? "tkcrd.open_shown" : ran == null ? "tkcrd.open_pending" : "tkcrd.open_silent", attempt, (int)sw.ElapsedMilliseconds, ran == false ? "err" : "");
+                            if (opened || problem != null) break;
+                            if (ran == null)
+                            {
+                                // 12초가 지나도 클릭이 처리되지 않음 → 겹쳐 누르지 않고 알린다 (나중에 창이 뜨면 창 감시가 이어받음)
+                                problem = "에듀파인이 바빠서 과제카드 창이 아직 열리지 않았어요. 잠시 기다리거나 돋보기를 직접 눌러 주세요.";
+                                break;
+                            }
+                            if (attempt == 4) problem = "과제카드 창이 열리지 않았어요. 공문이 다 열린 뒤 돋보기를 직접 눌러 주세요.";
+                            else Waiter.Until(() => !doc.IsAlive, 1500, 100);   // 공문이 마저 읽히도록 잠깐 기다림
+                        }
+                    }
+                    catch (Exception) { problem = "과제카드 창을 열지 못했어요. 돋보기를 직접 눌러 주세요."; }
+                }
+                if (problem != null) _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "tkcrd:failed", cardId, message = problem })));
+            });
+        }
+
+        /// <summary>[이 과제카드로 편철]: 과제카드 창에서 그 카드를 골라 [확인]까지 하고, 문서관리카드에 들어갔는지 확인한다.</summary>
+        private void OnTaskCardApply(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            string id = ((string)m["id"] ?? "").Trim();
+            string name = ((string)m["name"] ?? "").Trim();
+            var record = m["record"]?.ToObject<TaskCardRecord>();
+            if (_running || _tkRunning || id.Length == 0 || name.Length == 0) return;
+            if (_demo) { _ = DemoTaskCardApplyAsync(cardId, name, record); return; }
+
+            IntPtr card = _tkDlg != IntPtr.Zero && CardId(_tkCard) == cardId ? _tkCard
+                        : _active != IntPtr.Zero && CardId(_active) == cardId ? _active : IntPtr.Zero;
+            if (card == IntPtr.Zero || !NativeUi.IsWindow(card))
+            {
+                _panel.Post(new { type = "tkcrd:stopped", cardId, message = "공문 창이 바뀌었어요. 공문을 다시 열어 주세요." });
+                return;
+            }
+            _tkRunning = true;
+            _tkSelfClosed = _tkDlg;
+            Log.Info("tkcrd.apply_start");
+            RunSta("gh-tkcrd", () =>
+            {
+                try
+                {
+                    var wins = new WxsWindows(_sel);
+                    var doc = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                    if (doc == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못해서 멈췄어요.");
+                    var sc = new TaskCardScenario(_sel, wins, new AlertGuard(wins, _rules));
+                    sc.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new
+                    {
+                        type = "tkcrd:step", cardId,
+                        step = new { index = e.Index, total = e.Total, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() },
+                    })));
+                    var r = sc.Run(doc, id, name);
+                    _ui.BeginInvoke(new Action(() =>
+                    {
+                        _tkRunning = false;
+                        try
+                        {
+                            if (record != null) { record.CardId = id; record.Name = name; _data.AddTaskCard(record); }
+                            _panel.Post(new { type = "tkcrd:history", records = _data.TaskCards });
+                        }
+                        catch (Exception) { Log.Warn("tkcrd.history_save_failed"); }
+                        _panel.Post(new { type = "tkcrd:done", cardId, name, ms = r.ElapsedMs });
+                    }));
+                }
+                catch (StopException ex)
+                {
+                    _ui.BeginInvoke(new Action(() => { _tkRunning = false; _panel.Post(new { type = "tkcrd:stopped", cardId, message = ex.UserMessage }); }));
+                }
+                catch (Exception)
+                {
+                    Log.Error("tkcrd.unexpected");
+                    _ui.BeginInvoke(new Action(() => { _tkRunning = false; _panel.Post(new { type = "tkcrd:stopped", cardId, message = "예상하지 못한 오류로 멈췄어요. 과제카드 창을 확인해 주세요." }); }));
+                }
+            });
+        }
+
+        // ── 마무리: 공개 여부 보여 주기 → [문서처리] ────────────────
+
+        private IntPtr CardById(string cardId) =>
+            _active != IntPtr.Zero && CardId(_active) == cardId ? _active
+            : _tkCard != IntPtr.Zero && CardId(_tkCard) == cardId ? _tkCard : IntPtr.Zero;
+
+        /// <summary>대국민공개여부·공개제한근거·사유를 읽어 UI로 (사람이 확인하고 [문서처리]를 누르게)</summary>
+        private void OnFinishRead(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            if (_demo)
+            {
+                _panel.Post(new { type = "finish:info", cardId, kind = "비공개", basis = new[] { "6호" }, reason = "감사·입찰계약·인사관리 등 내부검토/의사결정", canProcess = true });
+                return;
+            }
+            IntPtr card = CardById(cardId);
+            if (card == IntPtr.Zero) { _panel.Post(new { type = "finish:info", cardId, kind = (string)null, problem = "공문 창을 찾지 못했어요." }); return; }
+            var dc = _sel.DocCard;
+            RunSta("gh-finish-read", () =>
+            {
+                var doc = new WxsWindows(_sel).FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                DisclosureInfo d = null;
+                bool can = false;
+                if (doc != null)
+                {
+                    try { d = new DocCardReader(_sel).ReadDisclosure(doc.Page); } catch (Exception) { Log.Warn("finish.read_failed"); }
+                    can = dc.HasElement("processDoc") && doc.Page.Exists(dc.Id("processDoc")) && !dc.IsReceiptUrl(doc.Page.Url);
+                }
+                _ui.BeginInvoke(new Action(() => _panel.Post(new
+                {
+                    type = "finish:info", cardId,
+                    kind = d?.Kind, basis = d?.Basis ?? new List<string>(), reason = d?.Reason ?? "",
+                    canProcess = can,
+                    problem = doc == null ? "공문 창을 찾지 못했어요." : d == null ? "공개 여부를 읽지 못했어요. 문서관리카드에서 직접 확인해 주세요." : null,
+                })));
+            });
+        }
+
+        /// <summary>
+        /// [문서처리]를 누르고(비동기 클릭) 무엇이 뜨는지만 지켜본다. 뜬 창·알림창은 누르지 않는다
+        /// (최종 결재 확인 창은 사람이 누름). 결재올림(sanctndoc)은 금지 목록이라 여기서 누를 수 없다.
+        /// </summary>
+        private void OnFinishProcess(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            if (_running || _tkRunning) return;
+            if (_demo)
+            {
+                _panel.Post(new { type = "finish:result", cardId, state = "done", message = "문서처리를 마쳤어요. (시연)" });
+                return;
+            }
+            IntPtr card = CardById(cardId);
+            if (card == IntPtr.Zero) { _panel.Post(new { type = "finish:result", cardId, state = "failed", message = "공문 창이 바뀌었어요. 공문을 다시 열어 주세요." }); return; }
+            var dc = _sel.DocCard;
+            // 사용자가 패널에서 본 공개 여부 (마지막 [확인] 전에 그대로인지 다시 확인)
+            string expectKind = (string)m["kind"];
+            var expectBasis = (m["basis"] as JArray ?? new JArray()).Select(x => (string)x).ToList();
+            Log.Info("finish.process");
+            RunSta("gh-finish", () =>
+            {
+                string state, message;
+                try
+                {
+                    var wins = new WxsWindows(_sel);
+                    var doc = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                    if (doc == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못했어요.");
+                    if (dc.IsReceiptUrl(doc.Page.Url) || !doc.Page.Exists(dc.Id("processDoc")))
+                        throw new StopException(StopCode.PreconditionFailed, "이 공문 창에는 [문서처리] 버튼이 없어요.");
+                    var before = new HashSet<IntPtr>(wins.TopWindows());
+                    var guard = new AlertGuard(wins, _rules);
+                    doc.Page.PostClick(dc.Id("processDoc"));
+
+                    state = null; message = null;
+                    string st = null, msg = null;
+                    Waiter.Until(() =>
+                    {
+                        if (!doc.IsAlive) { st = "closed"; msg = "문서처리를 마쳐서 공문 창이 닫혔어요."; return true; }
+                        var alert = guard.Current().FirstOrDefault();
+                        if (alert != null)
+                        {
+                            st = "alert";
+                            msg = "알림창이 떴어요: " + AlertRules.Normalize(alert.Text) + " — 내용을 확인하고 직접 눌러 주세요.";
+                            return true;
+                        }
+                        var fresh = wins.TopWindows().FirstOrDefault(h => !before.Contains(h));
+                        if (fresh != IntPtr.Zero)
+                        {
+                            st = "window";
+                            msg = "문서처리 창이 떴어요. 내용을 확인하고 마지막 [확인]은 직접 눌러 주세요.";
+                            return true;
+                        }
+                        return false;
+                    }, 10000, 150);
+                    state = st ?? "none";
+                    message = msg ?? "[문서처리]를 눌렀는데 화면 변화가 없어요. 문서관리카드를 확인해 주세요.";
+                    Log.Info("finish.result_" + state);
+
+                    // 문서처리 창이면 마지막 [확인]까지 (사용자 지시, 사전조건을 모두 확인한 뒤에만)
+                    if (state == "window" && _sel.DocProcess != null)
+                    {
+                        _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "finish:result", cardId, state = "confirming", message = "문서처리 창의 [확인]을 누르는 중이에요…" })));
+                        try
+                        {
+                            bool cardClosed = new DocProcessConfirm(_sel, wins, guard).Run(doc, expectKind, expectBasis);
+                            state = "done";
+                            message = cardClosed ? "문서처리를 마쳤어요." : "문서처리 [확인]까지 눌렀어요. 공문 창을 확인해 주세요.";
+                        }
+                        catch (StopException ex)
+                        {
+                            state = "failed";
+                            message = ex.UserMessage + (ex.Detail != null ? " (" + ex.Detail + ")" : "");
+                        }
+                    }
+                }
+                catch (StopException ex) { state = "failed"; message = ex.UserMessage; }
+                catch (Exception) { Log.Error("finish.unexpected"); state = "failed"; message = "[문서처리]를 누르지 못했어요. 직접 눌러 주세요."; }
+                _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "finish:result", cardId, state, message })));
+            });
+        }
+
+        private async Task DemoTaskCardListAsync(string cardId)
+        {
+            _panel.Post(new { type = "tkcrd:reading", cardId });
+            await Task.Delay(500);
+            _tkList = new { type = "tkcrd:list", cardId, title = Demo.DocTitle(), origDept = "", current = "", cards = Demo.TaskCards() };
+            _panel.Post(_tkList);
+        }
+
+        private async Task DemoTaskCardApplyAsync(string cardId, string name, TaskCardRecord record)
+        {
+            _tkRunning = true;
+            var labels = new[] { "과제카드 창 여는 중", "과제카드 목록 읽는 중", "과제카드 고르는 중", "과제카드 편철" };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                _panel.Post(new { type = "tkcrd:step", cardId, step = new { index = i, total = labels.Length, label = labels[i], state = "running" } });
+                await Task.Delay(300);
+                _panel.Post(new { type = "tkcrd:step", cardId, step = new { index = i, total = labels.Length, label = labels[i], state = "done" } });
+            }
+            _tkRunning = false;
+            _tkList = null;
+            if (record != null) { record.Name = name; _data.AddTaskCard(record); }
+            _panel.Post(new { type = "tkcrd:history", records = _data.TaskCards });
+            _panel.Post(new { type = "tkcrd:done", cardId, name, ms = 1200 });
+        }
+
+        // ── 시연 모드 ───────────────────────────────────────────
+
+        private async Task DemoOpenCardAsync()
+        {
+            _activeCardId = "DEMO";
+            _active = IntPtr.Zero;
+            _panel.Post(new { type = "doc:reading", cardId = _activeCardId });
+            await Task.Delay(700);
+            _activeDoc = Demo.Doc();
+            _activeBody = null;
+            _panel.Post(new { type = "doc", cardId = _activeCardId, info = _activeDoc });
+            _bodyBusy = true;
+            _panel.Post(new { type = "doc:body", cardId = _activeCardId, state = "reading" });
+            await Task.Delay(900);
+            _bodyBusy = false;
+            _activeBody = new { type = "doc:body", cardId = _activeCardId, state = "ok", text = Demo.Body(), message = (string)null };
+            _panel.Post(_activeBody);
+        }
+
+        private async Task DemoAssignAsync(ApprovalLinePlan plan, HistoryRecord record)
+        {
+            var labels = new List<string> { "결재경로설정 창 여는 중", "결재경로설정 창 확인" };
+            for (int i = 0; i < plan.People.Count; i++)
+                labels.AddRange(new[] { $"{i + 1}번째 사람 찾는 중", $"{i + 1}번째 사람 선택", $"{i + 1}번째 사람 결재선에 추가" });
+            labels.Add("업무역할 지정");
+            labels.Add("결재 순서 확인");
+            if (!plan.StopBeforeConfirm) labels.Add("결재경로 확정");
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < labels.Count; i++)
+            {
+                _panel.Post(new { type = "assign:step", step = new { index = i, total = labels.Count, label = labels[i], state = "running" } });
+                await Task.Delay(280);
+                _panel.Post(new { type = "assign:step", step = new { index = i, total = labels.Count, label = labels[i], state = "done" } });
+            }
+            Finished(!plan.StopBeforeConfirm, plan.StopBeforeConfirm, new List<string>(), sw.ElapsedMilliseconds, record);
+            await Task.Delay(2500);
+            _activeCardId = null;
+            _activeDoc = null;
+            await DemoOpenCardAsync();
+        }
+
+        /// <summary>시연: 목록에서 지정 (공문 여는 중 → 결재경로 지정 흉내)</summary>
+        private async Task DemoListAssignAsync(ApprovalLinePlan plan, HistoryRecord record)
+        {
+            await Task.Delay(600);
+            OpenStep("done");
+            var labels = new List<string> { "결재경로설정 창 여는 중", "결재경로설정 창 확인" };
+            for (int i = 0; i < plan.People.Count; i++)
+                labels.AddRange(new[] { $"{i + 1}번째 사람 찾는 중", $"{i + 1}번째 사람 결재선에 추가" });
+            labels.Add("결재 순서 확인");
+            if (!plan.StopBeforeConfirm) labels.Add("결재경로 확정");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < labels.Count; i++)
+            {
+                _panel.Post(new { type = "assign:step", step = new { index = i + 1, total = labels.Count + 1, label = labels[i], state = "running" } });
+                await Task.Delay(220);
+                _panel.Post(new { type = "assign:step", step = new { index = i + 1, total = labels.Count + 1, label = labels[i], state = "done" } });
+            }
+            Finished(!plan.StopBeforeConfirm, plan.StopBeforeConfirm, new List<string>(), sw.ElapsedMilliseconds, record);
+        }
+
+        // ── 업무분장표 불러오기 ─────────────────────────────────
+
+        /// <summary>
+        /// 학습 범위: 설정에서 고른 종류(학교 또는 교육청 부서)의 업무분장표 파일만 읽는다.
+        /// 읽은 내용은 UI 미리보기로만 보내고, 사용자가 [저장]해야 암호화 저장소에 들어간다.
+        /// </summary>
+        private void ImportRoster()
+        {
+            var kind = _data.Settings.Kind;
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = kind == RosterKind.Office ? "부서 업무분장표 불러오기" : "학교 업무분장표 불러오기",
+                Filter = "업무분장표 (*.xlsx;*.hwp;*.hwpx;*.pdf;*.csv)|*.xlsx;*.hwp;*.hwpx;*.pdf;*.csv|한글 (*.hwp;*.hwpx)|*.hwp;*.hwpx|엑셀 (*.xlsx)|*.xlsx|PDF (*.pdf)|*.pdf|CSV (*.csv)|*.csv",
+                CheckFileExists = true,
+                Multiselect = false,
+            };
+            if (dlg.ShowDialog(_panel) != true) return;
+            string path = dlg.FileName;
+            Task.Run(() =>
+            {
+                ImportResult r;
+                try { r = RosterImporter.Import(path, kind); }
+                catch (Exception) { Log.Warn("app.import_failed"); r = new ImportResult { Problem = "파일을 읽지 못했어요. 표 모양을 확인해 주세요." }; }
+                Log.Info("app.import", r.Rows.Count, r.Problem == null);
+                _ui.BeginInvoke(new Action(() => _panel.Post(new
+                {
+                    type = "staff:imported",
+                    rows = r.Rows,
+                    problem = r.Problem,
+                    fileName = Path.GetFileName(path),
+                    kind = kind == RosterKind.Office ? "office" : "school",
+                })));
+            });
+        }
+
+        // ── 문서등록대장 불러오기 ───────────────────────────────
+
+        private const long MaxRegisterBytes = 30L * 1024 * 1024;
+
+        /// <summary>
+        /// 사용자가 고른 문서등록대장(CSV) 글을 UI로 넘긴다. UI가 제목 낱말·보낸 곳·결재권자만 뽑아
+        /// 미리보기를 보여 주고, 사용자가 [배우기]를 눌러야 기록(history:import)으로 저장한다.
+        /// 대장 글 자체는 저장하지 않고 로그에도 남기지 않는다.
+        /// </summary>
+        private void OpenRegister()
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "문서등록대장(접수) 불러오기",
+                Filter = "문서등록대장 CSV (*.csv)|*.csv|모든 파일 (*.*)|*.*",
+                CheckFileExists = true,
+                Multiselect = false,
+                InitialDirectory = DownloadsDir(),
+            };
+            if (dlg.ShowDialog(_panel) != true) return;
+            string path = dlg.FileName;
+            Task.Run(() =>
+            {
+                string text = null, problem = null;
+                try
+                {
+                    var info = new FileInfo(path);
+                    if (info.Length > MaxRegisterBytes) problem = "파일이 너무 커요. 1년치씩 나눠서 내려받아 주세요.";
+                    else text = DecodeText(File.ReadAllBytes(path));
+                }
+                catch (Exception) { problem = "파일을 읽지 못했어요. 엑셀에서 열려 있으면 닫고 다시 시도해 주세요."; }
+                Log.Info("app.register_read", text?.Length ?? -1);
+                _ui.BeginInvoke(new Action(() => _panel.Post(new
+                {
+                    type = "register:loaded",
+                    fileName = Path.GetFileName(path),
+                    text,
+                    problem,
+                })));
+            });
+        }
+
+        /// <summary>UTF-8(BOM 포함)이면 그대로, 아니면 한국어 코드페이지(CP949, 에듀파인 CSV 기본)로 읽는다.</summary>
+        internal static string DecodeText(byte[] bytes)
+        {
+            try
+            {
+                return new System.Text.UTF8Encoding(false, true).GetString(bytes).TrimStart('﻿');
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                return System.Text.Encoding.GetEncoding(949).GetString(bytes);
+            }
+        }
+
+        // ── 첨부 명단 읽기 (사용자 승인 후) ─────────────────────
+
+        private readonly IAttachmentSource _attachSource = new PendingAttachmentSource();
+        private const int MaxAttachCells = 30000;
+
+        /// <summary>
+        /// UI에서 사용자가 승인한 첨부만 읽는다. 자동으로 꺼낼 수 없으면(첨부 칸 점검 전)
+        /// 사용자가 저장해 둔 파일을 직접 고르게 한다. 표 글자는 메모리로만 UI에 넘기고 저장하지 않는다.
+        /// </summary>
+        private void OpenAttachments(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            var names = (m["names"] as JArray ?? new JArray()).Select(x => (string)x).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+            if (cardId == null || cardId != _activeCardId || names.Count == 0) return;
+            Log.Info("app.attach_approved", names.Count);
+
+            if (_demo)
+            {
+                foreach (var n in names)
+                    _panel.Post(new { type = "attach:result", cardId, name = n, ok = true, tables = Demo.AttachTables(), problem = (string)null });
+                return;
+            }
+
+            var paths = new List<KeyValuePair<string, string>>();   // (보여 줄 이름, 경로)
+            if (_attachSource.Available)
+            {
+                // 점검 후 자동 꺼내기 구현이 붙으면 STA 작업 스레드에서 TryFetch → 읽기 → 임시 파일 삭제 순서로 바꾼다.
+                Log.Warn("app.attach_auto_not_wired");
+            }
+
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "승인한 첨부 파일 고르기 (저장해 둔 파일)",
+                Filter = "명단 파일 (*.xlsx;*.hwp;*.hwpx;*.csv)|*.xlsx;*.hwp;*.hwpx;*.csv|모든 파일 (*.*)|*.*",
+                Multiselect = true,
+                CheckFileExists = true,
+                FileName = names.Count == 1 ? names[0] : "",
+                InitialDirectory = DownloadsDir(),
+            };
+            if (dlg.ShowDialog(_panel) != true)
+            {
+                _panel.Post(new { type = "attach:result", cardId, name = "", ok = false, problem = "파일을 고르지 않아서 첨부 내용은 보지 않았어요.", cancelled = true });
+                return;
+            }
+            foreach (var p in dlg.FileNames) paths.Add(new KeyValuePair<string, string>(Path.GetFileName(p), p));
+
+            Task.Run(() =>
+            {
+                foreach (var kv in paths)
+                {
+                    var tables = RosterImporter.ReadTables(kv.Value, out string problem);
+                    object payload = tables == null ? null : Trim(tables);
+                    Log.Info("app.attach_read", tables?.Count ?? -1);
+                    _ui.BeginInvoke(new Action(() =>
+                    {
+                        if (cardId != _activeCardId) return;
+                        _panel.Post(new { type = "attach:result", cardId, name = kv.Key, ok = tables != null, tables = payload, problem });
+                    }));
+                }
+            });
+        }
+
+        /// <summary>너무 큰 표는 잘라서 넘긴다 (칸 3만 개, 칸당 200자).</summary>
+        private static List<List<string[]>> Trim(List<List<string[]>> tables)
+        {
+            int cells = 0;
+            var outp = new List<List<string[]>>();
+            foreach (var t in tables)
+            {
+                var rows = new List<string[]>();
+                foreach (var r in t)
+                {
+                    if (cells >= MaxAttachCells) break;
+                    var row = r.Take(40).Select(c => c == null ? "" : c.Length > 200 ? c.Substring(0, 200) : c).ToArray();
+                    cells += row.Length;
+                    rows.Add(row);
+                }
+                outp.Add(rows);
+                if (cells >= MaxAttachCells) break;
+            }
+            return outp;
+        }
+
+        private static string DownloadsDir()
+        {
+            string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            return Directory.Exists(d) ? d : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        }
+
+        private static JToken LoadDeptDict(string path)
+        {
+            try { return File.Exists(path) ? JToken.Parse(File.ReadAllText(path)) : null; }
+            catch (Exception) { Log.Warn("app.dept_dict_bad"); return null; }
+        }
+
+        // ── 도우미 ─────────────────────────────────────────────
+
+        private static string CardId(IntPtr h) => h.ToInt64().ToString("X");
+
+        private static object DocDto(DocInfo d, bool receipt) => new
+        {
+            receipt,
+            title = d.Title ?? "",
+            origDept = d.OrigDraftDept ?? "",
+            senderInst = d.SenderInstitution ?? "",
+            attachments = d.Attachments,
+            apprLines = d.ApprLineRows,
+            missing = d.Missing,
+            readMs = d.ElapsedMs,
+        };
+
+        public void Dispose()
+        {
+            try { _watcher?.Dispose(); } catch { }
+            _webTimer?.Stop();
+            _openTimer?.Stop();
+            _updTimer?.Stop();
+            if (_fgHook != IntPtr.Zero) NativeUi.UnhookWinEvent(_fgHook);
+            _tray?.Dispose();
+            if (_panel != null) { _panel.AllowClose = true; _panel.Close(); }
+        }
+    }
+}

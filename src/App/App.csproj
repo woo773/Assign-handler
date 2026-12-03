@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>GongmunHelper</AssemblyName>
+    <RootNamespace>GongmunHelper.App</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <StartupObject>GongmunHelper.App.Program</StartupObject>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- ui 빌드를 건너뛰려면: dotnet build -p:BuildUi=false -->
+    <BuildUi Condition="'$(BuildUi)' == ''">true</BuildUi>
+    <UiDir>$(MSBuildThisFileDirectory)..\..\ui\</UiDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.CSharp" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Automation\Automation.csproj" />
+    <ProjectReference Include="..\Data\Data.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\data\*.json" Link="data\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- TypeScript UI 빌드 → 출력 폴더 ui\ 로 복사 -->
+  <Target Name="BuildUi" BeforeTargets="BeforeBuild" Condition="'$(BuildUi)' == 'true' And Exists('$(UiDir)node_modules')">
+    <Exec Command="npm run build" WorkingDirectory="$(UiDir)" />
+  </Target>
+  <Target Name="CopyUi" AfterTargets="Build">
+    <ItemGroup>
+      <UiFiles Include="$(UiDir)dist\**\*" />
+    </ItemGroup>
+    <Error Condition="'@(UiFiles)' == ''" Text="ui\dist 가 없어요. ui 폴더에서 'npm install' 후 다시 빌드해 주세요." />
+    <RemoveDir Directories="$(OutDir)ui" />
+    <Copy SourceFiles="@(UiFiles)" DestinationFiles="@(UiFiles->'$(OutDir)ui\%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
+</Project>

@@ -1,0 +1,193 @@
+import { useMemo, useState } from 'preact/hooks';
+import { rankTaskCards, splitName, type CardConfidence } from './taskcard.ts';
+import type { StepInfo, TaskCard, TaskCardRecord } from './types.ts';
+
+/** 과제카드 편철 상태 (공문 창마다) */
+export type TaskCardState =
+  | { status: 'reading'; cardId: string }
+  | { status: 'list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[] }
+  | { status: 'running'; cardId: string; name: string; steps: StepInfo[] }
+  | { status: 'done'; cardId: string; name: string; manual?: boolean }
+  | { status: 'stopped'; cardId: string; message: string; canRetry: boolean }
+  | { status: 'failed'; cardId: string; message: string };
+
+const CONF_TEXT: Record<CardConfidence, string> = {
+  strong: '이 과제카드가 유력해요',
+  several: '비슷한 과제카드가 여럿이에요',
+  unsure: '제목과 비슷한 과제카드를 찾지 못했어요',
+};
+
+/**
+ * 과제카드 창이 열려 있을 때: 추천 1~5순위 + 전체 목록에서 고르기 → [이 과제카드로 편철].
+ * 편철은 과제카드 창에서 그 줄을 고르고 [확인]까지 누른 뒤 문서관리카드에 들어갔는지 확인한다.
+ */
+export function TaskCardBox(props: {
+  tk: TaskCardState;
+  records: TaskCardRecord[];
+  finish: FinishState | null;
+  onFinishRead: () => void;
+  onFinishProcess: () => void;
+  onApply: (card: TaskCard, words: string[], dept: string) => void;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  const { tk } = props;
+  return (
+    <section class="tkbox" aria-label="과제카드">
+      <div class="tkhead">
+        <b>과제카드 편철</b>
+        {tk.status !== 'running' && <button class="link" onClick={props.onClose}>닫기</button>}
+      </div>
+      {tk.status === 'reading' && <p class="muted">과제카드 창을 열고 목록을 읽고 있어요…</p>}
+      {tk.status === 'list' && <Pick tk={tk} records={props.records} onApply={props.onApply} />}
+      {tk.status === 'running' && (
+        <>
+          <p class="muted small">과제카드 창을 닫거나 누르지 말고 잠시 기다려 주세요.</p>
+          <ol class="steps">
+            {tk.steps.map((s) => (
+              <li key={s.index} class={`st-${s.state}`}>
+                <span class="mk" aria-hidden="true">{s.state === 'running' ? '' : s.state === 'stopped' ? '✕' : s.state === 'skipped' ? '–' : '✓'}</span>
+                {s.label}
+              </li>
+            ))}
+            {tk.steps.length === 0 && <li class="st-running"><span class="mk" />준비하는 중</li>}
+          </ol>
+        </>
+      )}
+      {tk.status === 'done' && (
+        <p class="ok">
+          ✓ 「{splitName(tk.name).card}」{tk.manual ? ' 과제카드를 직접 고르셨네요. 다음에 비슷한 공문이 오면 먼저 추천할게요.' : '에 편철했어요.'}
+        </p>
+      )}
+      {tk.status === 'done' && props.finish && props.finish.cardId === tk.cardId && (
+        <FinishBox f={props.finish} onRead={props.onFinishRead} onProcess={props.onFinishProcess} />
+      )}
+      {(tk.status === 'stopped' || tk.status === 'failed') && (
+        <>
+          <p class="warn" role="alert">{tk.message}</p>
+          {tk.status === 'stopped' && tk.canRetry && <button class="secondary" onClick={props.onRetry}>다시 고르기</button>}
+        </>
+      )}
+    </section>
+  );
+}
+
+function Pick(props: {
+  tk: Extract<TaskCardState, { status: 'list' }>;
+  records: TaskCardRecord[];
+  onApply: (card: TaskCard, words: string[], dept: string) => void;
+}) {
+  const { tk } = props;
+  const rank = useMemo(() => rankTaskCards(tk.title, tk.origDept, tk.cards, props.records), [tk, props.records]);
+  const [chosen, setChosen] = useState<string>(rank.picks[0]?.card.id ?? '');
+  const card = tk.cards.find((c) => c.id === chosen) ?? null;
+  const pickedIds = new Set(rank.picks.map((p) => p.card.id));
+  const others = useMemo(
+    () => [...tk.cards].sort((a, b) => a.name.localeCompare(b.name, 'ko')),
+    [tk.cards],
+  );
+
+  return (
+    <>
+      {tk.title && <p class="tktitle" title={tk.title}>{tk.title}</p>}
+      {tk.current.trim() && <p class="muted">지금 들어 있는 과제카드: {tk.current.trim()}</p>}
+      <p class={'conf conf-' + rank.confidence}><span class="dot" />{CONF_TEXT[rank.confidence]}</p>
+      {rank.picks.length > 0 && (
+        <ul class="tklist" role="radiogroup">
+          {rank.picks.map((p, i) => {
+            const n = splitName(p.card.name);
+            return (
+              <li key={p.card.id}>
+                <label class={chosen === p.card.id ? 'on' : ''}>
+                  <input type="radio" name="tkcrd" checked={chosen === p.card.id} onChange={() => setChosen(p.card.id)} />
+                  <span class="rank">{i + 1}</span>
+                  <span class="tkname">
+                    <b>{n.card}</b>
+                    <small>{[n.unit && n.unit !== n.card ? n.unit : '', p.card.period ? `보존 ${p.card.period}` : ''].filter(Boolean).join(' · ')}</small>
+                    {p.reasons.length > 0 && <span class="chips">{p.reasons.map((r) => <span class="chip" key={r}>{r}</span>)}</span>}
+                  </span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <label class="field">
+        <span>{rank.picks.length ? '다른 과제카드' : '과제카드 고르기'}</span>
+        <select value={pickedIds.has(chosen) ? '' : chosen} onChange={(e) => setChosen((e.target as HTMLSelectElement).value)}>
+          <option value="">{rank.picks.length ? '— 전체 목록에서 고르기 —' : '— 골라 주세요 —'}</option>
+          {others.map((c) => <option key={c.id} value={c.id}>{c.name}{c.period ? ` (${c.period})` : ''}</option>)}
+        </select>
+      </label>
+      <div class="actions">
+        <button class="primary" disabled={!card} onClick={() => card && props.onApply(card, rank.words, tk.origDept)}>
+          이 과제카드로 편철
+        </button>
+      </div>
+      <p class="muted small">과제카드 창에서 이 카드를 골라 [확인]까지 눌러 드려요. 관리과제카드는 고르지 않아요.</p>
+    </>
+  );
+}
+
+/** 마무리 상태 (공문 창마다) */
+export interface FinishState {
+  cardId: string;
+  status: 'reading' | 'ready' | 'processing' | 'result';
+  kind?: string | null;
+  basis?: string[];
+  reason?: string;
+  canProcess?: boolean;
+  problem?: string | null;
+  result?: { state: string; message: string };
+}
+
+/**
+ * 편철 뒤 마무리: 대국민공개여부를 한 번 보여 주고 [문서처리]를 누른다.
+ * 그 뒤 뜨는 문서처리 창의 마지막 [확인]은 사람이 누른다.
+ */
+export function FinishBox(props: { f: FinishState; onRead: () => void; onProcess: () => void }) {
+  const { f } = props;
+  if (f.status === 'reading') return <p class="muted">공개 여부를 읽고 있어요…</p>;
+  const closed = f.kind && f.kind !== '공개';
+  return (
+    <div class="finish">
+      {f.kind ? (
+        <dl class="disc">
+          <dt>대국민공개</dt>
+          <dd class={closed ? 'notopen' : 'open'}>
+            <b>{f.kind}</b>{f.basis && f.basis.length > 0 && <> ({f.basis.join('·')})</>}
+          </dd>
+          {closed && f.reason && (<><dt>제한사유</dt><dd>{f.reason}</dd></>)}
+        </dl>
+      ) : (
+        <p class="warn">{f.problem ?? '공개 여부를 읽지 못했어요.'}</p>
+      )}
+      {f.status === 'result' && f.result ? (
+        <p class={f.result.state === 'failed' || f.result.state === 'none' || f.result.state === 'alert' ? 'warn' : f.result.state === 'confirming' ? 'muted' : 'ok'} role="status">
+          {f.result.state === 'done' ? '✓ ' : ''}{f.result.message}
+        </p>
+      ) : (
+        <>
+          <p class="muted small">공개 여부가 맞지 않으면 문서관리카드에서 고친 뒤 [다시 읽기]를 눌러 주세요. 누르면 [문서처리]와 문서처리 창의 [확인]까지 눌러 드려요(의견을 적었거나 공개 여부가 바뀌면 멈춰요).</p>
+          <div class="actions">
+            <button class="primary" disabled={!f.canProcess || f.status === 'processing'} onClick={props.onProcess}>
+              {f.status === 'processing' ? '문서처리 누르는 중…' : '이대로 문서처리 (확인까지)'}
+            </button>
+            <button class="secondary" disabled={f.status === 'processing'} onClick={props.onRead}>다시 읽기</button>
+          </div>
+          {f.canProcess === false && <p class="muted small">이 공문 창에는 [문서처리] 버튼이 없어요.</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** 공문 창이 열려 있고 과제카드 창은 아직일 때: [과제카드 추천받기] */
+export function TaskCardBar(props: { onOpen: () => void }) {
+  return (
+    <div class="tkbar">
+      <span>과제카드</span>
+      <button class="secondary small" onClick={props.onOpen}>추천받기</button>
+    </div>
+  );
+}

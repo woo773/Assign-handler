@@ -1,0 +1,403 @@
+using System;
+using System.IO;
+using GongmunHelper.Automation.Config;
+using GongmunHelper.Automation.Dom;
+using GongmunHelper.Automation.Scenarios;
+using GongmunHelper.Automation.Steps;
+using Xunit;
+
+namespace GongmunHelper.Automation.Tests
+{
+    public class SelectorsTests
+    {
+        private static Selectors Load() =>
+            Selectors.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "selectors.json"));
+
+        [Fact]
+        public void 실제_selectors_파일을_읽는다()
+        {
+            var s = Load();
+            Assert.Equal("WXSClient", s.Process);
+            Assert.Equal("Sj", s.DocCard.Id("title"));
+            Assert.Equal("charge{userId}".Replace("{userId}", "abc"), s.ReportCours.Template("chargeSelect", "abc"));
+            Assert.Equal("업무담당자", s.ReportCours.Option("chargeHandler"));
+        }
+
+        [Fact]
+        public void 결재올림은_금지된다()
+        {
+            var s = Load();
+            Assert.True(s.IsForbiddenElement("sanctndoc"));
+            Assert.True(s.IsForbiddenElement("SANCTNDOC"));
+            Assert.True(s.IsForbiddenScript("document.getElementById('sanctndoc').click();"));
+            Assert.False(s.IsForbiddenElement("btnApprProperty"));
+            Assert.False(s.IsForbiddenScript("fncAdd()"));
+        }
+
+        [Fact]
+        public void 담당확인요청은_금지되고_접수는_정한_단계에서만_누른다()
+        {
+            var s = Load();
+            // [접수]는 주무관이 결재경로를 [확인]까지 마친 뒤에만 누른다 (2026-12-03 사용자 지시)
+            Assert.Equal("rcept", s.DocCard.Id("receipt"));
+            Assert.False(s.IsForbiddenElement("rcept"));
+            Assert.True(s.IsForbiddenElement("reqcnfm"));
+            Assert.True(s.IsForbiddenScript("document.getElementById('reqcnfm').click();"));
+            // 앱이 실제로 쓰는 요소·스크립트는 막히지 않아야 한다
+            foreach (var scr in s.Screens.Values)
+            {
+                foreach (var id in scr.Elements.Values)
+                {
+                    Assert.False(s.IsForbiddenElement(id), id);
+                    Assert.False(s.IsForbiddenScript("document.getElementById('" + id + "').click();"), id);
+                }
+                foreach (var js in scr.Scripts.Values) Assert.False(s.IsForbiddenScript(js), js);
+            }
+        }
+
+        [Fact]
+        public void 문서관리카드는_결재대기와_접수대기_주소를_모두_알아본다()
+        {
+            var dc = Load().DocCard;
+            const string sanctn = "https://klef.sen.go.kr/bms/cz/cb/prc/retrieveDoccrdSanctn.do?x=1";
+            const string recptn = "https://klef.sen.go.kr/bms/cz/cb/rpt/retrieveDoccrdRecptn.do?x=1";
+            Assert.True(dc.MatchesUrl(sanctn));
+            Assert.True(dc.MatchesUrl(recptn));
+            Assert.False(dc.IsReceiptUrl(sanctn));
+            Assert.True(dc.IsReceiptUrl(recptn));
+            Assert.False(dc.MatchesUrl("https://klef.sen.go.kr/bms/cz/cb/wrt/doccrdEditor.do"));
+            Assert.False(dc.MatchesUrl(null));
+            Assert.False(Load().ReportCours.IsReceiptUrl(recptn));
+        }
+
+        [Fact]
+        public void 접수대기_목록_설정을_읽는다()
+        {
+            var w = Load().WebList;
+            Assert.NotNull(w);
+            Assert.True(w.IsUsable);
+            Assert.Equal("tbList", w.TableId);
+            Assert.Contains("chrome", w.BrowserProcesses);
+            var rc = w.Page("receipt");
+            Assert.True(rc.ReceiptCard);
+            Assert.Equal("제목", rc.Columns["title"]);
+            var sc = w.Page("sanctn");
+            Assert.False(sc.ReceiptCard);
+            Assert.Equal("수신", sc.OnlyKind);
+            Assert.Null(w.Page("없는화면"));
+        }
+
+        [Fact]
+        public void 목록_머리글은_뒤에_붙은_말을_무시하고_맞춘다()
+        {
+            var head = new[] { "", "전체선택", "문서종류 오름차순정렬", "문서번호", "제목 오름차순정렬", "기안(발송)부서", "기안(담당)자 오름차순정렬" };
+            var col = GongmunHelper.Automation.Web.EdufineWebList.MapColumns(head, Load().WebList.Page("sanctn").Columns);
+            Assert.Equal(4, col["title"]);
+            Assert.Equal(3, col["docNo"]);
+            Assert.Equal(2, col["kind"]);
+            Assert.Equal(5, col["dept"]);
+            Assert.Equal(6, col["drafter"]);
+            Assert.False(col.ContainsKey("received"));
+        }
+
+        [Fact]
+        public void 없는_키는_설정오류()
+        {
+            var s = Load();
+            var ex = Assert.Throws<ConfigException>(() => s.DocCard.Id("없는키"));
+            Assert.Equal("selectors.element_missing", ex.Code);
+        }
+    }
+
+    public class AlertRulesTests
+    {
+        private static AlertRules Rules() => AlertRules.Parse(@"{
+            ""allow"": [ { ""text"": ""본문이 복사되었습니다."", ""button"": ""확인"", ""context"": ""copyBody"" },
+                         { ""text"": ""저장되었습니다."" } ],
+            ""neverAuto"": [ ""결재하시겠습니까"" ] }");
+
+        [Fact]
+        public void 허용문구는_같은_context에서만_자동처리()
+        {
+            var r = Rules();
+            Assert.True(r.Decide("본문이 복사되었습니다.", "copyBody").AutoPress);
+            Assert.False(r.Decide("본문이 복사되었습니다.", "search").AutoPress);
+        }
+
+        [Fact]
+        public void 공백_줄바꿈은_정리해서_비교()
+        {
+            Assert.True(Rules().Decide("  저장되었습니다.\r\n", "any").AutoPress);
+        }
+
+        [Fact]
+        public void 부분일치는_허용하지_않는다()
+        {
+            Assert.False(Rules().Decide("저장되었습니다. 다시 시도하세요.", "any").AutoPress);
+        }
+
+        [Fact]
+        public void 결재확인은_항상_멈춤_허용목록보다_우선()
+        {
+            var r = AlertRules.Parse(@"{ ""allow"": [ { ""text"": ""문서를 결재하시겠습니까?"" } ], ""neverAuto"": [ ""결재하시겠습니까"" ] }");
+            var d = r.Decide("문서를 결재하시겠습니까?", null);
+            Assert.False(d.AutoPress);
+            Assert.True(d.NeverAutoHit);
+        }
+
+        [Fact]
+        public void 실제_alerts_파일을_읽는다()
+        {
+            var r = AlertRules.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "alerts.json"));
+            Assert.False(r.Decide("문서를 결재하시겠습니까?", null).AutoPress);
+            // 문서처리 창 [확인] 단계에서만, 문구가 정확히 같을 때만 누른다
+            Assert.True(r.Decide("문서를 결재하시겠습니까 ?", "docProcess").AutoPress);
+            Assert.False(r.Decide("문서를 결재하시겠습니까 ?", null).AutoPress);
+            Assert.False(r.Decide("문서를 결재하시겠습니까 ?", "confirm").AutoPress);
+            Assert.False(r.Decide("문서를 결재하시겠습니까? 결재올림", "docProcess").AutoPress);
+            // 주무관 접수 확인은 접수 단계에서만
+            Assert.True(r.Decide("문서를 접수하시겠습니까 ?", "receipt").AutoPress);
+            Assert.False(r.Decide("문서를 접수하시겠습니까 ?", "docProcess").AutoPress);
+            Assert.True(r.Decide("정상적으로 처리되었습니다.", "receipt").AutoPress);
+            Assert.True(r.Decide("정상적으로 처리되었습니다.", "docProcess").AutoPress);
+            Assert.False(r.Decide("정상적으로 처리되었습니다.", null).AutoPress);
+            // 교감·부장 결재대기 배부: 문서처리 창 [확인] 뒤 결재 확인
+            Assert.True(r.Decide("문서를 결재하시겠습니까 ?", "sanctnProcess").AutoPress);
+            Assert.True(r.Decide("정상적으로 처리되었습니다.", "sanctnProcess").AutoPress);
+            Assert.False(r.Decide("문서를 결재하시겠습니까 ?", "receipt").AutoPress);
+        }
+    }
+
+    public class PlanTests
+    {
+        private static LinePerson P(string id, LineRole role) => new LinePerson { UserId = id, Role = role };
+
+        [Fact]
+        public void 라디오에_ID가_없는_결과는_줄_명령에서_사용자ID를_읽는다()
+        {
+            // 줄번호 · 사용자ID · 라디오 title('이름(직위)1') · 성명 칸('이름 (가린ID)')
+            string v = "1\u0001demo0001\u0001김하늘(장학사)1\u0001김하늘 (demo****)\n2\u0001demo0002\u0001이바다(장학사)1\u0001이바다 (demo****)";
+            var rows = new System.Collections.Generic.Dictionary<string, int>();
+            var users = ApprovalLineScenario.ParseRowUsers(v, rows);
+            Assert.Equal("demo0002", ApprovalLinePlan.PickByName(users, "이바다", out int n));
+            Assert.Equal(1, n);
+            Assert.Equal(2, rows["demo0002"]);
+            Assert.Empty(ApprovalLineScenario.ParseRowUsers("!NOTABLE", rows).ToArray());
+        }
+
+        [Fact]
+        public void 부장_담당자_순서는_통과()
+        {
+            var plan = new ApprovalLinePlan();
+            plan.People.Add(P("a1", LineRole.Manager));
+            plan.People.Add(P("b2", LineRole.Handler));
+            Assert.Null(plan.Validate());
+        }
+
+        [Fact]
+        public void 담당자가_마지막이_아니면_오류()
+        {
+            var plan = new ApprovalLinePlan();
+            plan.People.Add(P("b2", LineRole.Handler));
+            plan.People.Add(P("a1", LineRole.Manager));
+            Assert.NotNull(plan.Validate());
+        }
+
+        [Fact]
+        public void 담당자_두명_중복_ID_따옴표는_오류()
+        {
+            var two = new ApprovalLinePlan();
+            two.People.Add(P("a", LineRole.Handler));
+            two.People.Add(P("b", LineRole.Handler));
+            Assert.NotNull(two.Validate());
+
+            var dup = new ApprovalLinePlan();
+            dup.People.Add(P("a", LineRole.Manager));
+            dup.People.Add(P("A", LineRole.Handler));
+            Assert.NotNull(dup.Validate());
+
+            var quote = new ApprovalLinePlan();
+            quote.People.Add(P("a'); x('", LineRole.Handler));
+            Assert.NotNull(quote.Validate());
+        }
+
+        [Fact]
+        public void 이름은_괄호_앞()
+        {
+            Assert.Equal("김부장", new LinePerson { ExpectedTitle = "김부장(교사)" }.Name);
+            Assert.Equal("이바다", new LinePerson { SearchName = "이바다", ExpectedTitle = "김부장(교사)" }.Name);
+        }
+
+        private static LinePerson N(string name, LineRole role) => new LinePerson { SearchName = name, Role = role };
+
+        [Fact]
+        public void 사용자ID가_없으면_이름으로_지정할_수_있다()
+        {
+            var plan = new ApprovalLinePlan();
+            plan.People.Add(P("head1", LineRole.Manager));
+            plan.People.Add(N("이바다", LineRole.Handler));
+            Assert.Null(plan.Validate());
+
+            var none = new ApprovalLinePlan();
+            none.People.Add(new LinePerson { Role = LineRole.Handler });
+            Assert.NotNull(none.Validate());                      // ID도 이름도 없음
+
+            var same = new ApprovalLinePlan();
+            same.People.Add(N("이바다", LineRole.Manager));
+            same.People.Add(N("이바다", LineRole.Handler));
+            Assert.NotNull(same.Validate());                      // 이름만으로는 두 사람을 가릴 수 없음
+
+            var mixed = new ApprovalLinePlan();
+            mixed.People.Add(new LinePerson { UserId = "lee1", SearchName = "이바다", Role = LineRole.Manager });
+            mixed.People.Add(N("이바다", LineRole.Handler));
+            Assert.NotNull(mixed.Validate());
+        }
+
+        [Fact]
+        public void 에듀파인_이름_검색_결과에서_한_명만_고른다()
+        {
+            var one = new[] { ("lee1", "이바다(교사)"), ("lee2", "이바다솔(교사)"), ("kim1", "김하늘(부장)") };
+            Assert.Equal("lee1", ApprovalLinePlan.PickByName(one, "이바다", out int c1));
+            Assert.Equal(1, c1);
+
+            // 겸직으로 같은 ID가 두 번 나오면 한 명
+            var dupId = new[] { ("lee1", "이바다(교사)"), ("lee1", "이바다(부장)") };
+            Assert.Equal("lee1", ApprovalLinePlan.PickByName(dupId, "이 바다", out int c2));
+            Assert.Equal(1, c2);
+
+            // 동명이인: 누구인지 모르니 고르지 않음
+            var two = new[] { ("lee1", "이바다(교사)"), ("lee9", "이바다(주무관)") };
+            Assert.Null(ApprovalLinePlan.PickByName(two, "이바다", out int c3));
+            Assert.Equal(2, c3);
+
+            Assert.Null(ApprovalLinePlan.PickByName(one, "박들판", out int c4));
+            Assert.Equal(0, c4);
+        }
+    }
+
+    public class JsAndWaitTests
+    {
+        [Fact]
+        public void JS_문자열_이스케이프()
+        {
+            Assert.Equal("'a\\'b\\\\c\\n\\x3C/script>'", IePage.Js("a'b\\c\n</script>"));
+            Assert.Equal("null", IePage.Js(null));
+        }
+
+        [Fact]
+        public void 조건이_참이면_바로_끝남()
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Assert.True(Waiter.Until(() => true, 5000, 50));
+            Assert.True(sw.ElapsedMilliseconds < 1000);
+        }
+
+        [Fact]
+        public void 시간초과면_false()
+        {
+            Assert.False(Waiter.Until(() => false, 150, 20));
+        }
+
+        [Fact]
+        public void 조건의_예외는_아직아님으로_보고_StopException은_전파()
+        {
+            int n = 0;
+            Assert.True(Waiter.Until(() => { if (++n < 3) throw new InvalidOperationException(); return true; }, 2000, 10));
+            Assert.Throws<StopException>(() =>
+                Waiter.Until(() => false, 2000, 10, () => throw new StopException(StopCode.WindowClosed, "x")));
+        }
+
+        [Fact]
+        public void 단계실행기_사전조건_실패시_실행하지_않음()
+        {
+            bool acted = false;
+            var runner = new StepRunner(10, null);
+            var ex = Assert.Throws<StopException>(() => runner.Run(new[]
+            {
+                new Step { Code = "t.pre", Pre = () => false, Act = () => acted = true }
+            }));
+            Assert.False(acted);
+            Assert.Equal(StopCode.PreconditionFailed, ex.Code);
+            Assert.Equal("t.pre", ex.StepCode);
+        }
+
+        [Fact]
+        public void 단계실행기_검증실패면_멈추고_다음단계_안함()
+        {
+            bool second = false;
+            var runner = new StepRunner(10, null);
+            var ex = Assert.Throws<StopException>(() => runner.Run(new[]
+            {
+                new Step { Code = "t.a", Act = () => { }, Verify = () => false, TimeoutMs = 100 },
+                new Step { Code = "t.b", Act = () => second = true },
+            }));
+            Assert.Equal(StopCode.VerifyTimeout, ex.Code);
+            Assert.False(second);
+        }
+    }
+
+    public class TaskCardTests
+    {
+        private static Selectors Load() =>
+            Selectors.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "selectors.json"));
+
+        [Fact]
+        public void 과제카드_창_설정을_읽고_스크립트는_금지_목록에_걸리지_않는다()
+        {
+            var s = Load();
+            var tc = s.TaskCard;
+            Assert.NotNull(tc);
+            Assert.Equal("taskChoiseTaskNexacroRP.do", tc.UrlContains);
+            Assert.Equal("referTaskTableView", s.DocCard.Id("taskCardInfo"));
+            Assert.Equal("aChooseTkcrd", s.DocCard.Id("chooseTaskCard"));
+            foreach (var js in new[] { TaskCardScript.ReadAll(tc), TaskCardScript.Select(tc, 3, "TK'1"), TaskCardScript.State(tc), TaskCardScript.Confirm(tc) })
+                Assert.False(s.IsForbiddenScript(js));
+            // 카드 ID는 따옴표를 풀어 문자열로만 들어간다
+            Assert.Contains(@"'TK\'1'", TaskCardScript.Select(tc, 3, "TK'1"));
+        }
+
+        [Fact]
+        public void 공개여부_칸_틀과_문서처리는_허용된다()
+        {
+            var s = Load();
+            Assert.Equal("othbcAtview6", s.DocCard.TemplateN("limitBasis", 6));
+            Assert.Equal("othbcLmtt3", s.DocCard.TemplateN("disclosureEdit", 3));
+            Assert.Equal("비공개", s.DocCard.OptionOr("pubtype_not", "?"));
+            Assert.False(s.IsForbiddenElement(s.DocCard.Id("processDoc")));
+            Assert.True(s.IsForbiddenElement("sanctndoc"));
+        }
+
+        [Fact]
+        public void 넥사크로_이름에_이상한_글자가_있으면_기능을_끈다()
+        {
+            var json = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "selectors.json"))
+                .Replace("\"selectFn\": \"fnSelectUnitTkcrd\"", "\"selectFn\": \"alert(1)\"");
+            Assert.Null(Selectors.Parse(json).TaskCard);
+        }
+
+        [Fact]
+        public void 관리과제카드와_활동계획을_다_읽어야_끝난다()
+        {
+            var tc = Load().TaskCard;
+            Assert.False(TaskCardScript.LoadsDone(tc, "", "", out var e0));
+            Assert.Null(e0);
+            Assert.False(TaskCardScript.LoadsDone(tc, "selectTaskChoiseMngtkCardAjax:0;", "", out _));
+            Assert.True(TaskCardScript.LoadsDone(tc, "selectTaskChoiseMngtkCardAjax:0;selectTaskChoiseTkcrdActPlanAjax:0;", "", out _));
+            Assert.True(TaskCardScript.LoadsDone(tc, "", "Y", out _));   // 팝업 구분 Y면 서버를 부르지 않음
+            Assert.False(TaskCardScript.LoadsDone(tc, "selectTaskChoiseMngtkCardAjax:-1;", "", out var err));
+            Assert.Equal("selectTaskChoiseMngtkCardAjax", err);
+        }
+
+        [Fact]
+        public void 목록_JSON과_카드_이름()
+        {
+            var rows = TaskCardScript.ParseRows("{\"n\":2,\"rows\":[[0,\"A1\",\"[수석교사제운영지원]  수석교사제운영지원\",\"10년\",0],[1,\"A2\",\"부서일반사무지원\",\"3년\",1]]}");
+            Assert.Equal(2, rows.Count);
+            Assert.Equal("[수석교사제운영지원] 수석교사제운영지원", rows[0].Name);
+            Assert.True(rows[1].Checked);
+            Assert.Empty(TaskCardScript.ParseRows("!NODS"));
+            Assert.Equal("수석교사제운영지원", TaskCardScript.CoreName("[수석교사제운영지원] 수석교사제운영지원"));
+            Assert.Equal("부서일반사무지원", TaskCardScript.CoreName("부서일반사무지원"));
+        }
+    }
+}

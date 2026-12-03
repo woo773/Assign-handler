@@ -1,0 +1,122 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using GongmunHelper.Automation.Alerts;
+using GongmunHelper.Automation.Config;
+using GongmunHelper.Automation.Dom;
+using GongmunHelper.Automation.Logging;
+using GongmunHelper.Automation.Reading;
+using GongmunHelper.Automation.Steps;
+using GongmunHelper.Automation.Windows;
+
+namespace GongmunHelper.Automation.Scenarios
+{
+    /// <summary>
+    /// 문서처리 창의 마지막 [확인] (사용자 지시로 자동화, 2026-12-03).
+    /// 사전조건: 문서처리 창(제목·주소 일치) · 처리구분이 '문서처리' 하나만 골라짐 · 의견 칸 비어 있음 ·
+    /// 문서관리카드의 대국민공개여부가 사용자가 패널에서 본 값과 같음.
+    /// 실행 뒤: 창이 닫히는지 확인. 허용 목록에 없는 알림창이 뜨면 누르지 않고 멈춘다.
+    /// </summary>
+    public sealed class DocProcessConfirm
+    {
+        private readonly Selectors _sel;
+        private readonly WxsWindows _wins;
+        private readonly AlertGuard _alerts;
+
+        public DocProcessConfirm(Selectors sel, WxsWindows wins, AlertGuard alerts)
+        {
+            _sel = sel; _wins = wins; _alerts = alerts;
+        }
+
+        /// <summary>문서처리(본인 접수 공문 마무리). 성공하면 문서관리카드가 닫혔는지. 멈추면 StopException.</summary>
+        public bool Run(WxsScreen docCard, string expectKind, IList<string> expectBasis) =>
+            Press(docCard, "processDoc", "문서처리", "docProcess", () =>
+            {
+                // 대국민공개여부가 패널에서 본 그대로인지
+                var d = new DocCardReader(_sel).ReadDisclosure(docCard.Page);
+                if (d == null || expectKind == null || d.Kind != expectKind
+                    || !d.Basis.OrderBy(x => x).SequenceEqual((expectBasis ?? new List<string>()).OrderBy(x => x)))
+                    throw new StopException(StopCode.PreconditionFailed, "공개 여부가 패널에서 본 것과 달라서 [확인]을 누르지 않았어요. 다시 확인해 주세요.");
+            });
+
+        /// <summary>주무관 [접수] 뒤 뜨는 같은 창(처리구분 '접수')의 [확인].</summary>
+        public bool RunAccept(WxsScreen docCard) => Press(docCard, "accept", "접수", "receipt", null);
+
+        /// <summary>교감·부장 결재대기 공문: 결재경로 지정 뒤 [문서처리] → 처리구분 '결재' 창의 [확인].</summary>
+        public bool RunApprove(WxsScreen docCard) => Press(docCard, "approve", "결재", SanctnFinish.AlertContext, null);
+
+        /// <summary>창이 이미 떠 있거나 곧 뜨는가 (처리구분 kindKey가 골라진 채)</summary>
+        public bool IsOpenFor(string kindKey)
+        {
+            var dp = _sel.DocProcess;
+            if (dp == null || !dp.Elements.ContainsKey(kindKey)) return false;
+            var dlg = _wins.FindDialog(dp);
+            return dlg != null && dlg.Page.Exists(dp.Id("submit")) && IePage.IsChecked(dlg.Page.El(dp.Id(kindKey)));
+        }
+
+        private bool Press(WxsScreen docCard, string kindKey, string kindLabel, string alertContext, Action extraCheck)
+        {
+            var dp = _sel.DocProcess ?? throw new StopException(StopCode.PreconditionFailed, "문서처리 창 설정이 없어서 [확인]은 직접 눌러 주세요.");
+            if (!dp.Elements.ContainsKey(kindKey))
+                throw new StopException(StopCode.PreconditionFailed, $"'{kindLabel}' 처리구분 설정이 없어서 [확인]은 직접 눌러 주세요.");
+            WxsScreen dlg = null;
+            var t0 = System.Diagnostics.Stopwatch.StartNew();
+            // 창이 '다 읽힐 때'(첨부 칸·외부 스크립트, 약 5초)까지 기다리지 않는다. [확인] 버튼이 있고 처리구분이 골라졌으면 바로
+            // (누를 때 [확인] 함수가 준비됐는지는 아래에서 스크립트로 확인하고, 아직이면 잠깐 뒤 다시 누른다).
+            Waiter.Until(() =>
+            {
+                dlg = _wins.FindDialog(dp);
+                if (dlg == null) return false;
+                return dlg.Page.Exists(dp.Id("submit")) && IePage.IsChecked(dlg.Page.El(dp.Id(kindKey)));
+            }, _sel.Timeouts.OpenDialogMs, 50, () => _alerts.Check(alertContext));
+            if (dlg == null) throw new StopException(StopCode.PreconditionFailed, "처리 창을 찾지 못했어요. [확인]은 직접 눌러 주세요.");
+            Log.Info(alertContext + ".dialog_found", (int)t0.ElapsedMilliseconds);
+
+            extraCheck?.Invoke();
+
+            // 사전조건 확인과 클릭을 창 안에서 한 번에 (창이 읽히는 중에는 밖에서 요소를 하나씩 읽으면 몇 초씩 걸린다).
+            //   처리구분: 정한 것 하나만 · 의견 칸 비어 있음 · [확인] 함수 준비됨 → 그때만 [확인]
+            // 조건이 맞지 않으면 누르지 않고 이유를 돌려준다. 누르면 확인 알림이 떠서 스크립트는 알림이 닫힌 뒤 'ok'로 끝난다.
+            string readyFn = dp.Scripts != null && dp.Scripts.TryGetValue("readyFn", out var rf) && Screen.IsJsName(rf) ? rf : null;
+            string script =
+                "var q=document.getElementsByName(" + IePage.Js(dp.Name("processKind")) + "),c=[];" +
+                "for(var i=0;i<q.length;i++){if(q[i].checked)c.push(q[i].id);}" +
+                "if(c.length!==1||c[0]!==" + IePage.Js(dp.Id(kindKey)) + ")return 'kind';" +
+                (dp.Elements.ContainsKey("opinion")
+                    ? "var op=document.getElementById(" + IePage.Js(dp.Id("opinion")) + ");if(op&&String(op.value).replace(/\\s/g,'')!=='')return 'opinion';"
+                    : "") +
+                (readyFn != null ? "if(typeof " + readyFn + "!='function')return 'notready';" : "") +
+                "var b=document.getElementById(" + IePage.Js(dp.Id("submit")) + ");if(!b)return 'nobutton';" +
+                "b.click();return 'ok';";
+            Log.Info(alertContext + ".checked", (int)t0.ElapsedMilliseconds);
+            string key = dlg.Page.PostEval(script);
+            string why = null;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Waiter.Until(() =>
+            {
+                if (!dlg.IsAlive || _alerts.Current().Count > 0) return true;   // 눌림 (알림창은 아래에서 처리)
+                string v = dlg.Page.EvalResult(key);
+                if (v == null) return false;
+                if (v == "ok") return true;
+                if (v == "notready") { key = dlg.Page.PostEval(script); return false; }   // 준비 전 → 잠깐 뒤 다시
+                why = v;
+                return true;
+            }, 8000, 100);
+            if (why == "kind")
+                throw new StopException(StopCode.PreconditionFailed, $"처리구분이 '{kindLabel}'가 아니어서 [확인]을 누르지 않았어요. 직접 확인해 주세요.");
+            if (why == "opinion")
+                throw new StopException(StopCode.PreconditionFailed, "의견이 적혀 있어서 [확인]은 직접 눌러 주세요.");
+            if (why != null)
+                throw new StopException(StopCode.PreconditionFailed, "처리 창의 [확인]을 누르지 못했어요. 직접 눌러 주세요.");
+            Log.Info(alertContext + ".confirm_sent", (int)sw.ElapsedMilliseconds);
+
+            // 창이 닫힐 때까지. 허용 목록에 없는 알림창은 누르지 않고 멈춘다.
+            bool closed = Waiter.Until(() => !dlg.IsAlive, 15000, _sel.Timeouts.PollMs, () => _alerts.Check(alertContext));
+            if (!closed) throw new StopException(StopCode.VerifyTimeout, "[확인]을 눌렀는데 처리 창이 닫히지 않았어요. 화면을 확인해 주세요.");
+            // 문서관리카드가 닫히는지 잠깐 본다 (닫히지 않아도 실패는 아님)
+            bool cardClosed = Waiter.Until(() => !docCard.IsAlive, 5000, 150, () => _alerts.Check(alertContext));
+            Log.Info(alertContext + ".confirmed", cardClosed);
+            return cardClosed;
+        }
+    }
+}

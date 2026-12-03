@@ -1,0 +1,24 @@
+bin/
+obj/
+.vs/
+*.user
+node_modules/
+dist/
+# 화면 점검 결과(가림 처리했더라도 저장소에 올리지 않음)
+tools/edufine_check/점검결과_*.txt
+# 로컬 시험용 결재 계획(사용자ID 포함)
+*.plan.json
+
+# 설치 파일 결과물
+installer/Output/
+
+# 실제 학교 업무분장표·문서등록대장과 평가용 명단 (실명 포함, 저장소에 올리지 않음)
+docs/*.csv
+docs/*.pdf
+docs/*.hwp
+docs/*.hwpx
+docs/*.xlsx
+docs/eval/
+
+# 남이 만든 실행 파일 (오토핫키는 각자 받아서 씀)
+tools/edufine_check/*.exe

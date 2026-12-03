@@ -1,0 +1,12 @@
+// 결재선 지정 시험 계획 예시
+// 1) 이 내용을 복사해 "내이름.plan.json" 같은 파일로 저장 (*.plan.json은 git에 올라가지 않아요)
+// 2) 주석(// 줄)을 지우고 실제 사용자ID와 '이름(직위)'를 넣기
+// 3) gh-diag line --plan 내이름.plan.json        → [확인] 직전에서 멈춤
+//    gh-diag line --plan 내이름.plan.json --apply → 결재경로설정 [확인]까지 (결재올림은 안 누름)
+// Role: 0 = 업무관리자(부장 등), 1 = 업무담당자(맨 마지막 1명)
+{
+  "People": [
+    { "UserId": "부장사용자ID", "ExpectedTitle": "김부장(교사)", "Role": 0 },
+    { "UserId": "담당자사용자ID", "ExpectedTitle": "이담당(교사)", "Role": 1 }
+  ]
+}

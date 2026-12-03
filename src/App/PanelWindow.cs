@@ -1,0 +1,297 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shell;
+using GongmunHelper.Automation.Logging;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace GongmunHelper.App
+{
+    /// <summary>
+    /// 도우미 패널. 문서관리카드 오른쪽에 붙어 다니는 창(붙음 모드)이거나,
+    /// 트레이에서 연 보통 창(단독 모드)이다. 내용은 WebView2(ui/dist)로 그린다.
+    /// 창이 떠도 포커스를 빼앗지 않는다 (ShowActivated = false).
+    /// </summary>
+    internal sealed class PanelWindow : Window
+    {
+        public const string Host = "app.gongmun.local";
+        private const double DockWidthDip = 380;
+
+        private readonly WebView2 _web = new WebView2();
+        private readonly string _uiDir;
+        private readonly string _userDataDir;
+        private readonly bool _devTools;
+        private readonly Queue<string> _pending = new Queue<string>();
+        private bool _uiReady;
+        private IntPtr _hwnd;
+
+        public event Action<JObject> MessageReceived;
+
+        /// <summary>참이면 창을 닫을 때 숨기지 않고 정말 닫는다 (프로그램 끝낼 때).</summary>
+        public bool AllowClose { get; set; }
+
+        /// <summary>지금 붙어 있는 문서관리카드 창</summary>
+        public IntPtr DockedTo { get; private set; }
+
+        public PanelWindow(string uiDir, string userDataDir, bool devTools)
+        {
+            _uiDir = uiDir;
+            _userDataDir = userDataDir;
+            _devTools = devTools;
+
+            Title = "공문 배부 도우미";
+            Width = DockWidthDip;
+            Height = 640;
+            MinWidth = 320;
+            MinHeight = 420;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Background = SystemParameters.HighContrast ? SystemColors.WindowBrush : new SolidColorBrush(Color.FromRgb(0xF3, 0xF4, 0xF7));
+            Content = _web;
+            SetStandaloneStyle();
+
+            SourceInitialized += (s, e) =>
+            {
+                _hwnd = new WindowInteropHelper(this).Handle;
+                NativeUi.RoundCorners(_hwnd);
+            };
+            // 숨긴 상태에서 크기가 바뀌면 WebView2가 옛 크기로 남는 문제 → 보일 때·크기 바뀔 때 다시 배치
+            IsVisibleChanged += (s, e) => { if (IsVisible) RefreshWebLayout(); };
+            SizeChanged += (s, e) => RefreshWebLayout();
+            Closing += (s, e) =>
+            {
+                if (AllowClose) return;
+                e.Cancel = true;
+                HidePanel();
+            };
+        }
+
+        private void RefreshWebLayout()
+        {
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+            {
+                // 크기를 1 DIP 흔들어 HwndHost가 실제 창 크기를 다시 계산하게 한다
+                _web.Margin = new Thickness(0, 0, 0, 0.01);
+                _web.UpdateLayout();
+                _web.Margin = new Thickness(0);
+                _web.UpdateLayout();
+            }));
+        }
+
+        public IntPtr Handle => _hwnd != IntPtr.Zero ? _hwnd : (_hwnd = new WindowInteropHelper(this).EnsureHandle());
+
+        public async Task InitAsync()
+        {
+            var opts = new CoreWebView2EnvironmentOptions
+            {
+                // 외부 통신 줄이기: 백그라운드 네트워크·구성요소 업데이트 끄기
+                AdditionalBrowserArguments = "--disable-background-networking --disable-component-update --disable-sync --no-pings",
+            };
+            Directory.CreateDirectory(_userDataDir);
+            var env = await CoreWebView2Environment.CreateAsync(null, _userDataDir, opts);
+            await _web.EnsureCoreWebView2Async(env);
+            var core = _web.CoreWebView2;
+
+            var st = core.Settings;
+            st.AreDevToolsEnabled = _devTools;
+            st.AreDefaultContextMenusEnabled = _devTools;
+            st.IsStatusBarEnabled = false;
+            st.IsZoomControlEnabled = false;
+            st.AreBrowserAcceleratorKeysEnabled = _devTools;
+            st.IsGeneralAutofillEnabled = false;
+            st.IsPasswordAutosaveEnabled = false;
+
+            core.SetVirtualHostNameToFolderMapping(Host, _uiDir, CoreWebView2HostResourceAccessKind.Deny);
+
+            // 우리 화면(app.gongmun.local) 밖으로는 나가지 않는다
+            core.NavigationStarting += (s, e) =>
+            {
+                if (!IsOwnUrl(e.Uri)) { e.Cancel = true; Log.Warn("panel.nav_blocked"); }
+            };
+            core.NewWindowRequested += (s, e) => { e.Handled = true; };
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += (s, e) =>
+            {
+                if (!IsOwnUrl(e.Request.Uri))
+                    e.Response = core.Environment.CreateWebResourceResponse(null, 403, "Blocked", "");
+            };
+
+            core.WebMessageReceived += (s, e) =>
+            {
+                JObject msg;
+                try { msg = JObject.Parse(e.WebMessageAsJson); }
+                catch { Log.Warn("panel.bad_message"); return; }
+                if ((string)msg["type"] == "ready") { _uiReady = true; Flush(); }
+                MessageReceived?.Invoke(msg);
+            };
+            core.ProcessFailed += (s, e) => Log.Error("panel.webview_failed", e.ProcessFailedKind);
+            core.NavigationCompleted += (s, e) => { if (!e.IsSuccess) Log.Error("panel.nav_failed", e.WebErrorStatus); };
+
+            _uiReady = false;
+            core.Navigate($"https://{Host}/index.html");
+        }
+
+        private static bool IsOwnUrl(string uri) =>
+            uri != null && (uri.StartsWith($"https://{Host}/", StringComparison.OrdinalIgnoreCase) || uri.StartsWith("data:", StringComparison.Ordinal));
+
+        /// <summary>UI로 메시지 보내기. UI가 아직 준비 전이면 모아 두었다가 보낸다. UI 스레드에서 부를 것.</summary>
+        public void Post(object message)
+        {
+            string json = message as string ?? JsonConvert.SerializeObject(message);
+            if (!_uiReady || _web.CoreWebView2 == null) { _pending.Enqueue(json); return; }
+            _web.CoreWebView2.PostWebMessageAsJson(json);
+        }
+
+        /// <summary>UI가 새로 읽히면(ready) 이전에 쌓인 상태 메시지는 버리고 본체가 새 상태를 보낸다.</summary>
+        public void ClearPending() => _pending.Clear();
+
+        private void Flush()
+        {
+            while (_pending.Count > 0 && _web.CoreWebView2 != null)
+                _web.CoreWebView2.PostWebMessageAsJson(_pending.Dequeue());
+        }
+
+        // ── 위치·모양 ───────────────────────────────────────────
+
+        private void SetDockedStyle()
+        {
+            if (WindowStyle == WindowStyle.None) return;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 0, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(0, 0, 0, 1), CornerRadius = new CornerRadius(8) });
+        }
+
+        private void SetStandaloneStyle()
+        {
+            if (WindowStyle == WindowStyle.ToolWindow) return;
+            WindowChrome.SetWindowChrome(this, null);
+            WindowStyle = WindowStyle.ToolWindow;
+            ResizeMode = ResizeMode.CanResize;
+        }
+
+        /// <summary>
+        /// 문서관리카드 오른쪽에 붙여서 보인다 (포커스는 옮기지 않음).
+        /// makeRoom: 오른쪽에 자리가 없으면 카드를 한 번 살짝 줄여 패널 자리를 만든다 (패널을 닫으면 되돌림).
+        /// </summary>
+        public void DockTo(IntPtr card, bool makeRoom = false)
+        {
+            if (card != DockedTo) RestoreRoom();
+            DockedTo = card;
+            SetDockedStyle();
+            if (!IsVisible) Show();
+            if (makeRoom) MakeRoom(card);
+            Reposition();
+            BringAboveCard();
+        }
+
+        // 자리를 만들려고 줄인 카드와 원래 크기 (패널을 닫으면 되돌린다)
+        private IntPtr _roomCard;
+        private NativeUi.RECT _roomOrig, _roomSet;
+        private const double MinCardWidthDip = 900;
+
+        /// <summary>카드가 화면 오른쪽 끝까지 차 있으면 패널 너비만큼 왼쪽으로 줄인다 (카드마다 한 번, 활성화 없이).</summary>
+        private void MakeRoom(IntPtr card)
+        {
+            if (card == _roomCard || !NativeUi.IsWindow(card) || NativeUi.IsIconic(card)) return;
+            bool zoomed = NativeUi.IsZoomed(card);
+            if (!NativeUi.GetWindowRect(card, out var r)) return;
+            var work = NativeUi.WorkAreaOf(card);
+            double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            int w = (int)Math.Round(DockWidthDip * scale);
+            int right = work.Right - w;
+            if (!zoomed && r.Right <= right) return;               // 이미 오른쪽에 자리가 있음
+            int left = Math.Max(work.Left, zoomed ? work.Left : r.Left);
+            int minW = (int)Math.Round(MinCardWidthDip * scale);
+            if (right - left < minW) left = Math.Max(work.Left, right - minW);
+            if (right - left < minW) return;                        // 화면이 좁음 → 예전처럼 겹쳐서
+            int top = zoomed ? work.Top : r.Top, bottom = zoomed ? work.Bottom : r.Bottom;
+
+            if (zoomed) NativeUi.ShowWindow(card, NativeUi.SW_SHOWNOACTIVATE);   // 최대화 풀기 (활성화하지 않음)
+            if (!NativeUi.SetWindowPos(card, IntPtr.Zero, left, top, right - left, bottom - top,
+                    NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER)) return;
+            _roomCard = card;
+            _roomOrig = zoomed ? work : r;
+            NativeUi.GetWindowRect(card, out _roomSet);
+            Log.Info("panel.made_room", zoomed);
+        }
+
+        /// <summary>줄였던 카드를 원래 크기로. 그사이 사람이 카드 크기를 바꿨으면 건드리지 않는다.</summary>
+        private void RestoreRoom()
+        {
+            IntPtr card = _roomCard;
+            _roomCard = IntPtr.Zero;
+            if (card == IntPtr.Zero || !NativeUi.IsWindow(card) || NativeUi.IsIconic(card)) return;
+            if (!NativeUi.GetWindowRect(card, out var now)) return;
+            if (now.Left != _roomSet.Left || now.Top != _roomSet.Top || now.Right != _roomSet.Right || now.Bottom != _roomSet.Bottom) return;
+            var o = _roomOrig;
+            NativeUi.SetWindowPos(card, IntPtr.Zero, o.Left, o.Top, o.Width, o.Height, NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER);
+        }
+
+        /// <summary>붙은 카드의 위치·크기에 맞춰 옮긴다. 카드가 최소화되면 숨긴다.</summary>
+        public void Reposition()
+        {
+            IntPtr card = DockedTo;
+            if (card == IntPtr.Zero) return;
+            if (!NativeUi.IsWindow(card)) { HidePanel(); return; }
+            if (NativeUi.IsIconic(card) || !NativeUi.IsWindowVisible(card))
+            {
+                if (IsVisible) Hide();
+                return;
+            }
+            if (!IsVisible) Show();
+            if (!NativeUi.GetWindowRect(card, out var r)) return;
+            var work = NativeUi.WorkAreaOf(card);
+            double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            int w = (int)Math.Round(DockWidthDip * scale);
+            int minH = (int)Math.Round(MinHeight * scale);
+
+            int x;
+            if (r.Right + w <= work.Right) x = r.Right;                // 오른쪽에 자리 있음
+            else if (r.Left - w >= work.Left) x = r.Left - w;          // 왼쪽에 자리 있음
+            else x = Math.Max(work.Left, Math.Min(r.Right, work.Right) - w); // 화면이 좁음 → 카드 오른쪽 끝에 겹침
+
+            int y = Math.Max(r.Top, work.Top);
+            int h = Math.Min(r.Bottom, work.Bottom) - y;
+            if (h < minH) { h = minH; if (y + h > work.Bottom) y = Math.Max(work.Top, work.Bottom - h); }
+
+            NativeUi.SetWindowPos(Handle, IntPtr.Zero, x, y, w, h, NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER);
+        }
+
+        /// <summary>겹침 순서만 카드 바로 위로 (활성화하지 않음).</summary>
+        public void BringAboveCard()
+        {
+            if (!IsVisible) return;
+            NativeUi.SetWindowPos(Handle, NativeUi.HWND_TOP, 0, 0, 0, 0,
+                NativeUi.SWP_NOMOVE | NativeUi.SWP_NOSIZE | NativeUi.SWP_NOACTIVATE);
+        }
+
+        /// <summary>트레이에서 열 때: 카드와 상관없이 화면 가운데 보통 창으로 보이고 활성화한다.</summary>
+        public void ShowStandalone()
+        {
+            RestoreRoom();
+            DockedTo = IntPtr.Zero;
+            SetStandaloneStyle();
+            Width = 420; Height = 680;
+            var wa = SystemParameters.WorkArea;
+            Left = wa.Left + (wa.Width - Width) / 2;
+            Top = wa.Top + (wa.Height - Height) / 2;
+            if (!IsVisible) Show();
+            Activate();
+        }
+
+        public void HidePanel()
+        {
+            RestoreRoom();
+            DockedTo = IntPtr.Zero;
+            if (IsVisible) Hide();
+        }
+    }
+}

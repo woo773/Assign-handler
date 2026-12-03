@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>GongmunHelper.Data</AssemblyName>
+    <RootNamespace>GongmunHelper.Data</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Security" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Xml.Linq" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <!-- PDF 업무분장표 읽기 (순수 .NET, Apache-2.0) -->
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <!-- PdfPig가 요구하는 최소 버전(4.6.0)보다 새 것으로 맞춰 시험 실행기·본체의 버전 충돌을 막는다 -->
+    <PackageReference Include="System.Memory" Version="4.6.3" />
+  </ItemGroup>
+</Project>
