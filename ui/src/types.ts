@@ -64,6 +64,8 @@ export interface Settings {
   autoBody: boolean;
   /** 새 버전을 자동으로 받아 쉬고 있을 때 설치 (끄면 알려 주기만) */
   autoUpdate: boolean;
+  /** 본인 접수할 때: save = 💾 PC저장을 마친(또는 건너뛴) 뒤 과제카드, direct = 바로 과제카드 */
+  tkSave: 'save' | 'direct';
   /** 우리 학교·부서 이름 (여러 학교가 섞인 첨부 명단에서 우리 학교 줄만 고름) */
   orgName: string;
   /** 사용자 역할. 빈칸이면 아직 고르지 않음 → 처음 설정 화면을 보여 준다 */
@@ -205,6 +207,9 @@ export type HostMessage =
   /** 목록에서 지정 → 공문 창이 열려 이 창에서 결재경로를 지정하기 시작함 */
   | { type: 'list:opened'; cardId: string }
   | { type: 'update'; state: UpdateState; current: string; latest?: string | null; message?: string | null }
+  | { type: 'cert:state'; saved: boolean; paused: boolean; available: boolean }
+  /** PC저장: waiting = 저장 창이 떠서 사람이 저장하는 중, done = 저장 창이 모두 닫힘, skipped = 기다리지 않고 넘어감 */
+  | { type: 'savepc:result'; cardId: string; state: 'waiting' | 'done' | 'skipped' | 'failed'; message: string }
   | { type: 'error'; message: string };
 
 /** UI → 본체 */
@@ -217,6 +222,10 @@ export type UiMessage =
   | { type: 'settings:save'; settings: Settings }
   | { type: 'history:clear' }
   | { type: 'update:check' }
+  | { type: 'cert:save'; password: string }
+  | { type: 'cert:clear' }
+  | { type: 'doc:savepc'; cardId: string }
+  | { type: 'doc:savepc:skip' }
   | { type: 'update:install' }
   | { type: 'register:open' }
   | { type: 'history:import'; records: HistoryRecord[] }

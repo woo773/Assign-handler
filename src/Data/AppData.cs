@@ -28,6 +28,56 @@ namespace GongmunHelper.Data
             TaskCards = PruneTaskCards(_store.Load("tkcrd", () => new List<TaskCardRecord>()) ?? new List<TaskCardRecord>());
         }
 
+        // ── 인증서 암호 (공문을 열 때 묻는 창에 자동 입력). 따로 DPAPI 파일에 두고, 화면(UI)으로는 보내지 않는다 ──
+
+        internal sealed class CertSecret
+        {
+            [Newtonsoft.Json.JsonProperty("p")] public string Password { get; set; }
+            /// <summary>한 번 거절되면(틀린 암호로 보임) 다시 저장할 때까지 자동 입력을 멈춘다</summary>
+            [Newtonsoft.Json.JsonProperty("paused")] public bool Paused { get; set; }
+        }
+
+        /// <summary>저장된 암호가 있는가, 멈춤 상태인가 (UI 표시용. 암호 자체는 돌려주지 않음)</summary>
+        public (bool saved, bool paused) CertState()
+        {
+            lock (_gate)
+            {
+                var s = _store.Load<CertSecret>("cert", () => null);
+                return (s != null && !string.IsNullOrEmpty(s.Password), s != null && s.Paused);
+            }
+        }
+
+        /// <summary>자동 입력에 쓸 암호. 없거나 멈춤이면 null.</summary>
+        public string CertPasswordForUse()
+        {
+            lock (_gate)
+            {
+                var s = _store.Load<CertSecret>("cert", () => null);
+                return s == null || s.Paused || string.IsNullOrEmpty(s.Password) ? null : s.Password;
+            }
+        }
+
+        public void SaveCertPassword(string password)
+        {
+            lock (_gate)
+            {
+                if (string.IsNullOrEmpty(password)) { _store.Delete("cert"); return; }
+                if (password.Length > 100) throw new ArgumentException("too_long");
+                _store.Save("cert", new CertSecret { Password = password, Paused = false });
+            }
+        }
+
+        public void PauseCertPassword()
+        {
+            lock (_gate)
+            {
+                var s = _store.Load<CertSecret>("cert", () => null);
+                if (s == null) return;
+                s.Paused = true;
+                _store.Save("cert", s);
+            }
+        }
+
         /// <summary>과제카드 편철 기록 하나 더하기 (보존기간은 배부 기록과 같다)</summary>
         public void AddTaskCard(TaskCardRecord r)
         {

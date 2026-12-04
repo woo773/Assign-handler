@@ -37,7 +37,7 @@ interface AttachState {
   files: { name: string; ok: boolean; problem: string | null; tables: string[][][] }[];
 }
 
-const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, orgName: '', role: '', me: '' };
+const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'save', orgName: '', role: '', me: '' };
 
 const CONF_TEXT: Record<Confidence, string> = {
   strong: '유력한 담당자예요',
@@ -111,6 +111,25 @@ export function App() {
     setFinish({ cardId, status: 'reading' });
     send({ type: 'finish:read', cardId });
   };
+  const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
+  settingsRef.current = settings;
+  /**
+   * 본인 접수 → 과제카드. 설정이 '저장 후 편철'이고 결재대기 공문이면 먼저 💾 PC저장을 열어 저장을 마칠(또는 건너뛸) 때까지 기다린다.
+   */
+  const startSelf = (cardId: string, receipt: boolean) => {
+    const st = settingsRef.current;
+    if (st.tkSave === 'save' && !receipt && (st.role === 'vp' || st.role === 'head')) {
+      setTk({ status: 'saving', cardId });
+      send({ type: 'doc:savepc', cardId });
+    } else {
+      setTk({ status: 'reading', cardId });
+      send({ type: 'tkcrd:open', cardId });
+    }
+  };
+  /** 결재대기 목록에서 [본인 접수] → 그 공문이 열리면 바로 과제카드 추천 */
+  const selfOpen = useRef<{ title: string; at: number } | null>(null);
+  /** 인증서 암호 저장 상태 (암호 자체는 받지 않음) */
+  const [cert, setCert] = useState<{ saved: boolean; paused: boolean; available: boolean }>({ saved: false, paused: false, available: false });
 
   useEffect(() => {
     onHost((m: HostMessage) => {
@@ -130,12 +149,19 @@ export function App() {
         case 'list:reading': setListState('reading'); break;
         case 'list:opened': setPhase((p) => (p.kind === 'running' ? { ...p, cardId: m.cardId } : p)); break;
         case 'doc:reading': listFlow.current = false; setPhase({ kind: 'reading', cardId: m.cardId }); setView((v) => (v === 'setup' ? v : 'home')); break;
-        case 'doc':
+        case 'doc': {
           lastDoc.current = { cardId: m.cardId, info: m.info };
           setBody(null);
           setAttach({ cardId: m.cardId, status: 'ask', files: [] });
           setPhase({ kind: 'ready', cardId: m.cardId, info: m.info }); setView((v) => (v === 'setup' ? v : 'home'));
+          // 목록에서 [본인 접수]로 연 공문이면 바로 과제카드 창을 열어 추천 (2분 안, 제목이 같을 때만)
+          const so = selfOpen.current;
+          if (so && Date.now() - so.at < 120000 && sameTitle(so.title, m.info.title) && !m.info.receipt) {
+            selfOpen.current = null;
+            startSelf(m.cardId, !!m.info.receipt);
+          }
           break;
+        }
         case 'doc:body':
           setBody({ cardId: m.cardId, state: m.state, text: m.text ?? null, message: m.message ?? null });
           break;
@@ -185,6 +211,17 @@ export function App() {
             ? { cardId: m.cardId, status: 'ready', kind: m.kind, basis: m.basis ?? [], reason: m.reason ?? '', canProcess: !!m.canProcess, problem: m.problem ?? null }
             : f));
           break;
+        case 'savepc:result':
+          // 저장 후 편철: 저장 창이 닫혔거나(또는 건너뜀·실패) → 과제카드 창을 띄운다
+          setTk((t) => {
+            if (!t || t.status !== 'saving' || t.cardId !== m.cardId) return t;
+            if (m.state === 'waiting') return { ...t, message: m.message };
+            if (m.state === 'failed') setError(m.message);
+            send({ type: 'tkcrd:open', cardId: m.cardId });
+            return { status: 'reading', cardId: m.cardId };
+          });
+          break;
+        case 'cert:state': setCert({ saved: m.saved, paused: m.paused, available: m.available }); break;
         case 'finish:result':
           setFinish((f) => (f && f.cardId === m.cardId ? { ...f, status: 'result', result: { state: m.state, message: m.message } } : f));
           break;
@@ -295,6 +332,7 @@ export function App() {
               setFinish((f) => (f ? { ...f, status: 'processing' } : f));
               send({ type: 'finish:process', cardId: tk.cardId, kind: finish?.kind ?? null, basis: finish?.basis ?? [] });
             }}
+            onSaveSkip={() => send({ type: 'doc:savepc:skip' })}
             onApply={(card, words, dept) => {
               setTk({ status: 'running', cardId: tk.cardId, name: card.name, steps: [] });
               send({ type: 'tkcrd:apply', cardId: tk.cardId, id: card.id, name: card.name, record: { words, dept, cardId: card.id, name: card.name, at: '' } });
@@ -318,7 +356,7 @@ export function App() {
               send({ type: 'history:add', record });
               // 본인 접수·직접 처리 → 바로 과제카드 창을 열어 추천 (접수 전 공문은 돋보기가 없어 빼기)
               const id = activeCard(phase);
-              if (tkOn && id && !tk) { setTk({ status: 'reading', cardId: id }); send({ type: 'tkcrd:open', cardId: id }); }
+              if (tkOn && id && !tk) startSelf(id, !!(lastDoc.current?.cardId === id && lastDoc.current.info.receipt));
             }}
             onAttachOpen={(cardId, names) => { setAttach({ cardId, status: 'opening', files: [] }); send({ type: 'attach:open', cardId, names }); }}
             onAttachDecline={(cardId) => setAttach({ cardId, status: 'declined', files: [] })}
@@ -339,7 +377,14 @@ export function App() {
               listAssign(items[0].row, items[0].people, items[0].record, items[0].summary);
             }}
             onListOpen={(row) => send({ type: 'list:open', key: row.key })}
-            onListSelf={(_row, record) => send({ type: 'history:add', record })}
+            onListSelf={(row, record) => {
+              send({ type: 'history:add', record });
+              // 교감·부장 결재대기: 그 공문을 바로 열고, 열리면 과제카드를 추천한다
+              if (listPage === 'sanctn' && tkOn) {
+                selfOpen.current = { title: row.title, at: Date.now() };
+                send({ type: 'list:open', key: row.key });
+              }
+            }}
             onListRefresh={() => send({ type: 'list:refresh' })}
             backToList={() => { listFlow.current = false; setPhase({ kind: 'none' }); send({ type: 'list:refresh' }); setBatch((b) => (b && b.state !== 'running' ? null : b)); }}
             goStaff={() => setView('staff')}
@@ -354,6 +399,7 @@ export function App() {
         {view === 'settings' && (
           <SettingsView
             settings={settings} history={history} staff={staff} register={register} update={update} version={version}
+            cert={cert} onCertSave={(password) => send({ type: 'cert:save', password })} onCertClear={() => send({ type: 'cert:clear' })}
             onUpdateCheck={() => send({ type: 'update:check' })}
             onUpdateInstall={() => send({ type: 'update:install' })}
             onSave={(s) => send({ type: 'settings:save', settings: s })}
@@ -1022,6 +1068,7 @@ function SettingsView(props: {
   onRegisterOpen: () => void; onRegisterDone: (records: HistoryRecord[] | null) => void;
   goSetup: () => void; goStaff: () => void;
   update: UpdateInfo | null; version: string; onUpdateCheck: () => void; onUpdateInstall: () => void;
+  cert: { saved: boolean; paused: boolean; available: boolean }; onCertSave: (password: string) => void; onCertClear: () => void;
 }) {
   const [s, setS] = useState(props.settings);
   useEffect(() => setS(props.settings), [props.settings]);
@@ -1081,6 +1128,16 @@ function SettingsView(props: {
         <input type="number" min={30} max={1825} step={1} value={s.historyDays}
           onInput={(e) => setS({ ...s, historyDays: Math.round(Number((e.target as HTMLInputElement).value)) || 365 })} />
       </label>
+      {s.role !== 'clerk' && (
+        <fieldset class="kind">
+          <legend>본인 접수할 때</legend>
+          <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave !== 'direct'} onChange={() => setS({ ...s, tkSave: 'save' })} /> 저장 후 편철</label>
+          <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave === 'direct'} onChange={() => setS({ ...s, tkSave: 'direct' })} /> 바로 편철</label>
+          <small class="muted">{s.tkSave === 'direct'
+            ? '공문이 열리면 바로 과제카드를 추천해요. 과제카드를 누르면 바로 편철해요.'
+            : '공문이 열리면 먼저 💾 PC저장 창을 열어 드려요. 저장을 마치면(또는 [이번엔 저장 없음]) 과제카드를 추천해요.'}</small>
+        </fieldset>
+      )}
       <label class="toggle">
         <input type="checkbox" checked={s.autoUpdate} onChange={(e) => setS({ ...s, autoUpdate: (e.target as HTMLInputElement).checked })} />
         <span>
@@ -1092,6 +1149,8 @@ function SettingsView(props: {
         <button class="primary" disabled={!dirty} onClick={() => props.onSave(s)}>저장</button>
       </div>
       <hr />
+      {props.cert.available && <CertBox cert={props.cert} onSave={props.onCertSave} onClear={props.onCertClear} />}
+      {props.cert.available && <hr />}
       <UpdateBox info={props.update} version={props.version} onCheck={props.onUpdateCheck} onInstall={props.onUpdateInstall} />
       <hr />
       <RegisterImport staff={props.staff} me={findMe(props.staff, props.settings.me)} role={props.settings.role || 'vp'}
@@ -1106,6 +1165,31 @@ function SettingsView(props: {
         배부 기록 모두 지우기
       </button>
     </section>
+  );
+}
+
+/** 인증서 암호: 공문을 열 때 묻는 창에 자동으로 넣는다. 저장한 암호는 화면으로 다시 받지 않는다 */
+function CertBox(props: { cert: { saved: boolean; paused: boolean }; onSave: (pw: string) => void; onClear: () => void }) {
+  const [pw, setPw] = useState('');
+  const [show, setShow] = useState(false);
+  const status = !props.cert.saved ? '저장된 암호가 없어요. 공문을 열 때 암호 창이 뜨면 직접 넣어요.'
+    : props.cert.paused ? '지난번에 넣은 암호로 창이 닫히지 않아 자동 입력을 멈췄어요. 암호를 다시 저장해 주세요.'
+    : '저장돼 있어요. 공문을 열 때 인증서 암호 창이 뜨면 넣고 [확인]까지 눌러요.';
+  return (
+    <div>
+      <p><b>인증서 암호 자동 입력</b></p>
+      <p class={props.cert.paused ? 'warn small' : 'muted small'}>{status}</p>
+      <div class="row">
+        <input type={show ? 'text' : 'password'} autocomplete="off" style={{ maxWidth: '200px' }} placeholder="개인 인증서 암호"
+          value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} />
+        <button class="link small" onClick={() => setShow(!show)}>{show ? '숨기기' : '보기'}</button>
+      </div>
+      <div class="row">
+        <button class="primary" disabled={!pw} onClick={() => { props.onSave(pw); setPw(''); setShow(false); }}>암호 저장</button>
+        <button class="secondary" disabled={!props.cert.saved} onClick={() => { if (confirm('저장한 인증서 암호를 지울까요?')) props.onClear(); }}>지우기</button>
+      </div>
+      <small class="muted">이 Windows 계정에서만 풀리게 암호화해 이 PC에만 저장해요. 인증서가 하나만 있을 때만 넣고, 한 번이라도 창이 안 닫히면(틀린 암호) 다시 넣지 않아요. 결재·서명 때 뜨는 인증서 창에는 넣지 않아요.</small>
+    </div>
   );
 }
 
@@ -1136,6 +1220,12 @@ function UpdateBox(props: { info: UpdateInfo | null; version: string; onCheck: (
 }
 
 // ── 도우미 ───────────────────────────────────────────────
+
+/** 공백 차이는 무시하고 제목이 같은가 */
+function sameTitle(a: string, b: string): boolean {
+  const n = (x: string) => (x || '').split(/\s+/).filter(Boolean).join(' ');
+  return n(a).length > 0 && n(a) === n(b);
+}
 
 /** 결재경로설정 라디오 title과 맞춰 볼 '이름(직위)' */
 function firstDuty(s: Staff): string {

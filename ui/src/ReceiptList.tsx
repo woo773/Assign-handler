@@ -8,9 +8,9 @@ import { SELF } from './roles.ts';
 import { infoFromRow, lineOf, suggestLine, titleOf, type LineSuggestion } from './suggest.ts';
 import type { DeptDict, DutyDict, HistoryRecord, LinePerson, ListPage, ListState, Settings, Staff, WebRow } from './types.ts';
 
-const PAGE_TEXT: Record<ListPage, { name: string; path: string; finish: string; selfTag: string }> = {
-  receipt: { name: '접수대기', path: '[문서관리 › 접수함 › 접수대기]', finish: '[접수]는', selfTag: '게시·종결 같아요' },
-  sanctn: { name: '결재대기', path: '[문서관리 › 결재함 › 결재대기]', finish: '[결재올림]은', selfTag: '직접 처리 같아요' },
+const PAGE_TEXT: Record<ListPage, { name: string; path: string; finish: string; selfTag: string; selfDone: string }> = {
+  receipt: { name: '접수대기', path: '[문서관리 › 접수함 › 접수대기]', finish: '[접수]는', selfTag: '게시·종결 같아요', selfDone: '본인 접수로 기억해 둘게요. [열기]로 공문을 열어 처리해 주세요.' },
+  sanctn: { name: '결재대기', path: '[문서관리 › 결재함 › 결재대기]', finish: '[결재올림]은', selfTag: '직접 처리 같아요', selfDone: '본인 접수로 기억해 둘게요. 공문을 열어 과제카드를 추천해요.' },
 };
 
 const CONF_SHORT: Record<Confidence, string> = { strong: '유력', several: '후보 여럿', unsure: '확인 필요' };
@@ -109,7 +109,7 @@ export function ReceiptList(props: {
       {rows.length === 0 && <p class="muted center">배부할 공문이 없어요.</p>}
       <ul class="plain rlist-items">
         {sugs.map(({ row, info, s }) => (
-          <Item key={row.key} row={row} s={s} selfTag={T.selfTag} staff={staff} sorted={sorted}
+          <Item key={row.key} row={row} s={s} selfTag={T.selfTag} selfDone={T.selfDone} staff={staff} sorted={sorted}
             pick={picks[row.key]} done={selfDone.has(row.key)}
             check={canBatch ? { on: checked.has(row.key), enabled: checkable.includes(row.key), toggle: () => {
               const n = new Set(checked); if (n.has(row.key)) n.delete(row.key); else n.add(row.key); setChecked(n);
@@ -156,7 +156,7 @@ export function ReceiptList(props: {
 }
 
 function Item(props: {
-  row: WebRow; s: LineSuggestion; selfTag: string; staff: Staff[]; sorted: Staff[];
+  row: WebRow; s: LineSuggestion; selfTag: string; selfDone: string; staff: Staff[]; sorted: Staff[];
   pick: string | undefined; done: boolean;
   /** 일괄 배부 체크박스 (없으면 숨김) */
   check: { on: boolean; enabled: boolean; toggle: () => void } | null;
@@ -185,7 +185,7 @@ function Item(props: {
       </p>
 
       {props.done ? (
-        <p class="small ok-text">본인 접수로 기억해 둘게요. [열기]로 공문을 열어 처리해 주세요.</p>
+        <p class="small ok-text">{props.selfDone}</p>
       ) : (
         <>
           <div class="row ritem-line">

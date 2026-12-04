@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
+using System.Windows.Threading;
 using GongmunHelper.Automation.Logging;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -190,6 +191,44 @@ namespace GongmunHelper.App
             if (makeRoom) MakeRoom(card);
             Reposition();
             BringAboveCard();
+            StartZWatch();
+        }
+
+        // ── 겹침 순서 지키기 ──
+        // 인증서·과제카드·저장 창이 닫힐 때 Windows가 공문 창을 '활성화 알림 없이' 위로 올리는 경우가 있어
+        // 패널이 (공문 창 옆을 덮고 있는) 크롬 밑에 남는다. 0.5초마다 '패널이 붙은 창보다 아래에 있으면' 그 창 바로 위로 옮긴다.
+        // 맨 위가 아니라 공문 창 바로 위라서, 사용자가 크롬을 앞으로 가져오면 패널도 공문 창과 함께 그 밑에 있다.
+        private DispatcherTimer _zTimer;
+
+        private void StartZWatch()
+        {
+            if (_zTimer == null)
+            {
+                _zTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
+                _zTimer.Tick += (s, e) => KeepAboveCard();
+            }
+            if (!_zTimer.IsEnabled) _zTimer.Start();
+        }
+
+        private void KeepAboveCard()
+        {
+            IntPtr card = DockedTo;
+            if (card == IntPtr.Zero || !IsVisible || !NativeUi.IsWindow(card)) { _zTimer?.Stop(); return; }
+            if (NativeUi.IsIconic(card) || !NativeUi.IsWindowVisible(card)) return;
+            IntPtr me = Handle;
+            if (me == IntPtr.Zero) return;
+            // 패널 위쪽으로 올라가며 붙은 창을 만나면 = 공문 창이 패널보다 위 → 패널을 공문 창 바로 위로
+            IntPtr h = me;
+            for (int i = 0; i < 2000; i++)
+            {
+                h = NativeUi.GetWindow(h, NativeUi.GW_HWNDPREV);
+                if (h == IntPtr.Zero) return;           // 끝까지 없음 = 패널이 이미 공문 창보다 위
+                if (h != card) continue;
+                IntPtr above = NativeUi.GetWindow(card, NativeUi.GW_HWNDPREV);
+                NativeUi.SetWindowPos(me, above == IntPtr.Zero || NativeUi.IsTopmost(above) ? NativeUi.HWND_TOP : above, 0, 0, 0, 0,
+                    NativeUi.SWP_NOMOVE | NativeUi.SWP_NOSIZE | NativeUi.SWP_NOACTIVATE);
+                return;
+            }
         }
 
         // 자리를 만들려고 줄인 카드와 원래 크기 (패널을 닫으면 되돌린다)

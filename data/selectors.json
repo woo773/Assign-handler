@@ -54,6 +54,26 @@
         "pubtype_open": "공개",
         "pubtype_partial": "부분공개",
         "pubtype_not": "비공개"
+      },
+      "scripts": {
+        "savePc": "fncSavePC();"
+      }
+    },
+
+    "certLogin": {
+      "comment": "공문을 열 때 뜨는 인증서 로그인 창 (KSign 웹 화면, 웹 페이지 대화 상자). 인증서가 하나만 골라져 있을 때만 암호를 넣고 파란 [확인]을 누른다",
+      "windowClass": "Internet Explorer_TridentDlgFrame",
+      "urlContains": "BmsEpkiInfo.do",
+      "elements": {
+        "dialog": "kc_dialog_default",
+        "certList": "kc_cert_list"
+      },
+      "names": {
+        "password": "certPassword"
+      },
+      "options": {
+        "selectedRowClass": "kc-tableview-selected-row",
+        "confirmClass": "kc-btn-blue"
       }
     },
 

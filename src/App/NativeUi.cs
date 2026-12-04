@@ -35,6 +35,25 @@ namespace GongmunHelper.App
         [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventDelegate proc, uint pid, uint tid, uint flags);
         [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+        public const uint GA_ROOTOWNER = 3;
+        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        public const uint GW_OWNER = 4, GW_HWNDPREV = 3;
+        [DllImport("user32.dll", EntryPoint = "GetWindowLong")] public static extern int GetWindowLong32(IntPtr h, int index);
+        public const int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 0x8;
+        public static bool IsTopmost(IntPtr h) => h != IntPtr.Zero && (GetWindowLong32(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+
+        /// <summary>h가 card 자신이거나 card가 (몇 단계를 거쳐서라도) 주인인 창인가 — 과제카드·문서처리·PC저장 창 등</summary>
+        public static bool IsOwnedBy(IntPtr h, IntPtr card)
+        {
+            if (h == IntPtr.Zero || card == IntPtr.Zero) return false;
+            for (int i = 0; i < 8 && h != IntPtr.Zero; i++)
+            {
+                if (h == card) return true;
+                h = GetWindow(h, GW_OWNER);
+            }
+            return false;
+        }
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
 
         public static RECT WorkAreaOf(IntPtr h)

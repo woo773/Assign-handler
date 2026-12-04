@@ -24,6 +24,18 @@ namespace GongmunHelper.Automation.Tests
         }
 
         [Fact]
+        public void 인증서창과_PC저장_설정을_읽는다()
+        {
+            var s = Load();
+            Assert.NotNull(s.CertLogin);
+            Assert.Equal("certPassword", s.CertLogin.Name("password"));
+            Assert.True(s.CertLogin.MatchesUrl("https://klef.sen.go.kr/portal/BmsEpkiInfo.do?x=1"));
+            Assert.False(s.CertLogin.MatchesUrl("https://klef.sen.go.kr/bms/cz/cb/prc/retrieveDoccrdSanctn.do"));
+            Assert.Equal("fncSavePC();", s.DocCard.Script("savePc"));
+            Assert.False(s.IsForbiddenScript(s.DocCard.Script("savePc")));
+        }
+
+        [Fact]
         public void 결재올림은_금지된다()
         {
             var s = Load();
@@ -161,6 +173,14 @@ namespace GongmunHelper.Automation.Tests
             Assert.True(r.Decide("정상적으로 처리되었습니다.", "receipt").AutoPress);
             Assert.True(r.Decide("정상적으로 처리되었습니다.", "docProcess").AutoPress);
             Assert.False(r.Decide("정상적으로 처리되었습니다.", null).AutoPress);
+            // 교감 문서처리 완료 안내 (두 줄, 화면 줄바꿈 그대로)
+            const string done2 = "정상적으로 처리되었습니다.\r\n결재완료후 결재완료한 문서가 그대로 보이는 경우, 목록 새로고\r\n침을 하시기 바랍니다.";
+            Assert.False(r.Decide(done2, "docProcess").AutoPress);   // 화면 줄바꿈이 낱말 가운데면 글자가 달라지므로 멈춤
+            const string done = "정상적으로 처리되었습니다.\r\n결재완료후 결재완료한 문서가 그대로 보이는 경우, 목록 새로고침을 하시기 바랍니다.";
+            Assert.True(r.Decide(done, "docProcess").AutoPress);
+            Assert.True(r.Decide(done, "sanctnProcess").AutoPress);
+            Assert.False(r.Decide(done, "receipt").AutoPress);
+            Assert.False(r.Decide(done, null).AutoPress);
             // 교감·부장 결재대기 배부: 문서처리 창 [확인] 뒤 결재 확인
             Assert.True(r.Decide("문서를 결재하시겠습니까 ?", "sanctnProcess").AutoPress);
             Assert.True(r.Decide("정상적으로 처리되었습니다.", "sanctnProcess").AutoPress);

@@ -11,7 +11,7 @@ const S = (name: string, extra: Partial<Staff> = {}): Staff => ({
   userId: '', name, position: '교사', dept: '', duties: '', isHead: false, headId: '', ...extra,
 });
 const SET = (extra: Partial<Settings> = {}): Settings => ({
-  autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, orgName: '', role: 'clerk', me: '', ...extra,
+  autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'save', orgName: '', role: 'clerk', me: '', ...extra,
 });
 
 test('목록 한 줄: 문서번호 앞부분은 원기안부서, 기안부서는 보낸 기관', () => {

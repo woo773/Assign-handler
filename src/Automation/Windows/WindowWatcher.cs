@@ -39,6 +39,12 @@ namespace GongmunHelper.Automation.Windows
         public event Action<IntPtr> TaskCardClosed;
 
         private readonly HashSet<IntPtr> _taskDialogs = new HashSet<IntPtr>();
+        /// <summary>지금 살펴보는 중인 새 창 (같은 창을 두 번 살펴보지 않게)</summary>
+        private readonly HashSet<IntPtr> _inspecting = new HashSet<IntPtr>();
+
+        /// <summary>인증서 로그인 창이 뜸 (창 핸들, 주인 창 핸들). 작업 스레드에서 호출된다. 한 창에 한 번만.</summary>
+        public event Action<IntPtr, IntPtr> CertDialogOpened;
+        private readonly HashSet<IntPtr> _certDialogs = new HashSet<IntPtr>();
 
         public WindowWatcher(Selectors sel)
         {
@@ -142,7 +148,18 @@ namespace GongmunHelper.Automation.Windows
                     }
                     else
                     {
-                        Inspect(item.Value);
+                        // 새 창마다 따로 살펴본다: 느린 PC에서 한 창(공문이 덜 열림)을 기다리는 동안
+                        // 다른 창(과제카드·인증서 등) 알림이 줄 서서 늦어지지 않게
+                        IntPtr top = item.Value;
+                        lock (_inspecting) { if (!_inspecting.Add(top)) continue; }
+                        var th = new Thread(() =>
+                        {
+                            try { Inspect(top); }
+                            catch (Exception) { Log.Warn("watch.inspect_error"); }
+                            finally { lock (_inspecting) _inspecting.Remove(top); }
+                        }) { IsBackground = true, Name = "gh-watch-inspect" };
+                        th.SetApartmentState(ApartmentState.STA);
+                        th.Start();
                     }
                 }
                 catch (Exception) { Log.Warn("watch.inspect_error"); }
@@ -151,11 +168,31 @@ namespace GongmunHelper.Automation.Windows
 
         private void Inspect(IntPtr top)
         {
-            lock (_cards) { if (_cards.Contains(top) || _taskDialogs.Contains(top)) return; }
+            lock (_cards) { if (_cards.Contains(top) || _taskDialogs.Contains(top) || _certDialogs.Contains(top)) return; }
             var sw = Stopwatch.StartNew();
             WxsScreen found = null;
             var tc = _sel.TaskCard;
             bool maybeTask = tc != null && Win32.ClassOf(top) == tc.WindowClass;
+
+            // 인증서 로그인 창: 주소가 잡히면 바로 알린다 (다 읽히기를 기다리는 것은 받는 쪽에서)
+            var cl = _sel.CertLogin;
+            if (cl != null && Win32.ClassOf(top) == cl.WindowClass)
+            {
+                bool isCert = false;
+                Waiter.Until(() =>
+                {
+                    if (!Win32.IsWindow(top)) return true;
+                    if (_wins.FindPage(top, cl) != null) { isCert = true; return true; }
+                    return !MayBecomeCard(top) && sw.ElapsedMilliseconds > 1500;
+                }, 6000, 60);
+                if (isCert)
+                {
+                    lock (_cards) { if (!_certDialogs.Add(top)) return; if (_certDialogs.Count > 200) _certDialogs.Clear(); }
+                    Log.Info("watch.cert_opened", (int)sw.ElapsedMilliseconds);
+                    CertDialogOpened?.Invoke(top, Win32.GetWindow(top, Win32.GW_OWNER));
+                    return;
+                }
+            }
             bool taskFound = false;
             bool seenCard = false;
             const int quickMs = 6000;
@@ -182,7 +219,8 @@ namespace GongmunHelper.Automation.Windows
                     }
                     return false;
                 }
-                if (!seenCard && sw.ElapsedMilliseconds >= quickMs && !MayBecomeCard(top)) return true;
+                // 공문 주소가 아직 안 보이는 창: 읽는 중이면 15초까지만 더 본다 (영영 다 읽히지 않는 창에 매달리지 않게)
+                if (!seenCard && sw.ElapsedMilliseconds >= quickMs && (!MayBecomeCard(top) || sw.ElapsedMilliseconds >= 15000)) return true;
                 return false;
             }, slowMs, 60);
             if (found == null && seenCard) Log.Warn("watch.card_not_ready", (int)sw.ElapsedMilliseconds);

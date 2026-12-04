@@ -44,6 +44,8 @@ namespace GongmunHelper.Data
         [JsonProperty("autoBody")] public bool AutoBody { get; set; }
         /// <summary>새 버전(GitHub Releases)을 자동으로 받아, 쉬고 있을 때 설치. 끄면 확인해서 알려 주기만 한다.</summary>
         [JsonProperty("autoUpdate")] public bool AutoUpdate { get; set; } = true;
+        /// <summary>본인 접수할 때: "save" = 💾 PC저장을 마친(또는 건너뛴) 뒤 과제카드, "direct" = 바로 과제카드</summary>
+        [JsonProperty("tkSave")] public string TkSave { get; set; } = "save";
         /// <summary>우리 학교·부서 이름 (여러 학교가 섞인 첨부 명단에서 우리 학교 줄만 고르는 데 씀)</summary>
         [JsonProperty("orgName")] public string OrgName { get; set; } = "";
         /// <summary>사용자 역할: vp(교감)·head(부장)·teacher(교사)·clerk(주무관). 빈칸이면 처음 설정 화면을 띄운다.</summary>
@@ -61,6 +63,7 @@ namespace GongmunHelper.Data
             OrgKind = OrgKind == "office" ? "office" : "school",
             AutoBody = false,
             AutoUpdate = AutoUpdate,
+            TkSave = TkSave == "direct" ? "direct" : "save",
             OrgName = (OrgName ?? "").Trim().Length > 40 ? OrgName.Trim().Substring(0, 40) : (OrgName ?? "").Trim(),
             ConfidentRatio = double.IsNaN(ConfidentRatio) || ConfidentRatio < 1.1 || ConfidentRatio > 5 ? 1.6 : ConfidentRatio,
             HistoryDays = HistoryDays < 30 ? 30 : HistoryDays > 1825 ? 1825 : HistoryDays,

@@ -113,8 +113,9 @@ namespace GongmunHelper.Automation.Scenarios
             // 창이 닫힐 때까지. 허용 목록에 없는 알림창은 누르지 않고 멈춘다.
             bool closed = Waiter.Until(() => !dlg.IsAlive, 15000, _sel.Timeouts.PollMs, () => _alerts.Check(alertContext));
             if (!closed) throw new StopException(StopCode.VerifyTimeout, "[확인]을 눌렀는데 처리 창이 닫히지 않았어요. 화면을 확인해 주세요.");
-            // 문서관리카드가 닫히는지 잠깐 본다 (닫히지 않아도 실패는 아님)
-            bool cardClosed = Waiter.Until(() => !docCard.IsAlive, 5000, 150, () => _alerts.Check(alertContext));
+            // 문서관리카드가 닫히는지 본다 (닫히지 않아도 실패는 아님). 완료 알림("정상적으로 처리되었습니다…")이
+            // 느린 PC에서는 늦게 뜨므로 넉넉히 기다리며 허용 목록 알림은 눌러 준다.
+            bool cardClosed = Waiter.Until(() => !docCard.IsAlive, 20000, 150, () => _alerts.Check(alertContext));
             Log.Info(alertContext + ".confirmed", cardClosed);
             return cardClosed;
         }

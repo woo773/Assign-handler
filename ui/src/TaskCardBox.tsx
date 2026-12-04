@@ -4,6 +4,8 @@ import type { StepInfo, TaskCard, TaskCardRecord } from './types.ts';
 
 /** 과제카드 편철 상태 (공문 창마다) */
 export type TaskCardState =
+  /** 본인 접수 '저장 후 편철': 과제카드 창을 띄우기 전에 💾 PC저장을 기다리는 중 */
+  | { status: 'saving'; cardId: string; message?: string }
   | { status: 'reading'; cardId: string }
   | { status: 'list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[] }
   | { status: 'running'; cardId: string; name: string; steps: StepInfo[] }
@@ -18,7 +20,7 @@ const CONF_TEXT: Record<CardConfidence, string> = {
 };
 
 /**
- * 과제카드 창이 열려 있을 때: 추천 1~5순위 + 전체 목록에서 고르기 → [이 과제카드로 편철].
+ * 과제카드 창이 열려 있을 때: 추천 1~5순위 또는 전체 목록에서 고르면 바로 편철한다.
  * 편철은 과제카드 창에서 그 줄을 고르고 [확인]까지 누른 뒤 문서관리카드에 들어갔는지 확인한다.
  */
 export function TaskCardBox(props: {
@@ -28,6 +30,8 @@ export function TaskCardBox(props: {
   onFinishRead: () => void;
   onFinishProcess: () => void;
   onApply: (card: TaskCard, words: string[], dept: string) => void;
+  /** 저장 후 편철: [이번엔 저장 없음] */
+  onSaveSkip: () => void;
   onRetry: () => void;
   onClose: () => void;
 }) {
@@ -38,6 +42,13 @@ export function TaskCardBox(props: {
         <b>과제카드 편철</b>
         {tk.status !== 'running' && <button class="link" onClick={props.onClose}>닫기</button>}
       </div>
+      {tk.status === 'saving' && (
+        <div class="finish">
+          <p class="muted" role="status">💾 {tk.message || 'PC저장 창을 여는 중이에요…'}</p>
+          <p class="muted small">저장을 마치고 저장 창이 모두 닫히면 과제카드 창을 띄워요.</p>
+          <div class="actions"><button class="secondary" onClick={props.onSaveSkip}>이번엔 저장 없음</button></div>
+        </div>
+      )}
       {tk.status === 'reading' && <p class="muted">과제카드 창을 열고 목록을 읽고 있어요…</p>}
       {tk.status === 'list' && <Pick tk={tk} records={props.records} onApply={props.onApply} />}
       {tk.status === 'running' && (
@@ -79,13 +90,18 @@ function Pick(props: {
 }) {
   const { tk } = props;
   const rank = useMemo(() => rankTaskCards(tk.title, tk.origDept, tk.cards, props.records), [tk, props.records]);
-  const [chosen, setChosen] = useState<string>(rank.picks[0]?.card.id ?? '');
-  const card = tk.cards.find((c) => c.id === chosen) ?? null;
-  const pickedIds = new Set(rank.picks.map((p) => p.card.id));
   const others = useMemo(
     () => [...tk.cards].sort((a, b) => a.name.localeCompare(b.name, 'ko')),
     [tk.cards],
   );
+  // 누르면 바로 편철 (한 번만)
+  const [sent, setSent] = useState(false);
+  const apply = (id: string) => {
+    const card = tk.cards.find((c) => c.id === id);
+    if (!card || sent) return;
+    setSent(true);
+    props.onApply(card, rank.words, tk.origDept);
+  };
 
   return (
     <>
@@ -93,20 +109,20 @@ function Pick(props: {
       {tk.current.trim() && <p class="muted">지금 들어 있는 과제카드: {tk.current.trim()}</p>}
       <p class={'conf conf-' + rank.confidence}><span class="dot" />{CONF_TEXT[rank.confidence]}</p>
       {rank.picks.length > 0 && (
-        <ul class="tklist" role="radiogroup">
+        <ul class="tklist">
           {rank.picks.map((p, i) => {
             const n = splitName(p.card.name);
             return (
               <li key={p.card.id}>
-                <label class={chosen === p.card.id ? 'on' : ''}>
-                  <input type="radio" name="tkcrd" checked={chosen === p.card.id} onChange={() => setChosen(p.card.id)} />
+                <button type="button" class={'tkpick' + (i === 0 ? ' on' : '')} disabled={sent} onClick={() => apply(p.card.id)}
+                  title="누르면 이 과제카드로 바로 편철해요">
                   <span class="rank">{i + 1}</span>
                   <span class="tkname">
                     <b>{n.card}</b>
                     <small>{[n.unit && n.unit !== n.card ? n.unit : '', p.card.period ? `보존 ${p.card.period}` : ''].filter(Boolean).join(' · ')}</small>
                     {p.reasons.length > 0 && <span class="chips">{p.reasons.map((r) => <span class="chip" key={r}>{r}</span>)}</span>}
                   </span>
-                </label>
+                </button>
               </li>
             );
           })}
@@ -114,17 +130,12 @@ function Pick(props: {
       )}
       <label class="field">
         <span>{rank.picks.length ? '다른 과제카드' : '과제카드 고르기'}</span>
-        <select value={pickedIds.has(chosen) ? '' : chosen} onChange={(e) => setChosen((e.target as HTMLSelectElement).value)}>
+        <select value="" disabled={sent} onChange={(e) => apply((e.target as HTMLSelectElement).value)}>
           <option value="">{rank.picks.length ? '— 전체 목록에서 고르기 —' : '— 골라 주세요 —'}</option>
           {others.map((c) => <option key={c.id} value={c.id}>{c.name}{c.period ? ` (${c.period})` : ''}</option>)}
         </select>
       </label>
-      <div class="actions">
-        <button class="primary" disabled={!card} onClick={() => card && props.onApply(card, rank.words, tk.origDept)}>
-          이 과제카드로 편철
-        </button>
-      </div>
-      <p class="muted small">과제카드 창에서 이 카드를 골라 [확인]까지 눌러 드려요. 관리과제카드는 고르지 않아요.</p>
+      <p class="muted small">과제카드를 누르면 과제카드 창에서 그 카드를 골라 [확인]까지 바로 눌러요. 관리과제카드는 고르지 않아요.</p>
     </>
   );
 }

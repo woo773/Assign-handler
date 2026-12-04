@@ -156,6 +156,7 @@ namespace GongmunHelper.App
                 _watcher.DocCardMoved += OnCardMoved;
                 _watcher.TaskCardOpened += (dlg, owner) => _ui.BeginInvoke(new Action(() => OnTaskCardOpened(dlg, owner)));
                 _watcher.TaskCardClosed += h => _ui.BeginInvoke(new Action(() => OnTaskCardClosed(h)));
+                _watcher.CertDialogOpened += (dlg, owner) => _ui.BeginInvoke(new Action(() => OnCertDialog(dlg, owner)));
                 _watcher.Start();
 
                 _fgProc = OnForeground;
@@ -591,7 +592,9 @@ namespace GongmunHelper.App
 
         private void OnForeground(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
         {
-            if (hwnd != IntPtr.Zero && hwnd == _panel.DockedTo) _panel.BringAboveCard();
+            // 공문 창이나 그 창이 띄운 창(과제카드·문서처리·PC저장·인증서)이 앞으로 오면 패널도 그 위로.
+            // (사이에 크롬이 올라와 있으면 공문 창 옆의 패널이 크롬 밑에 가려진다)
+            if (hwnd != IntPtr.Zero && NativeUi.IsOwnedBy(hwnd, _panel.DockedTo)) _panel.BringAboveCard();
             if (_webTimer != null && WebFgActive()) RefreshList(false);
         }
 
@@ -650,6 +653,16 @@ namespace GongmunHelper.App
                     case "finish:process": OnFinishProcess(m); break;
                     case "tkcrd:open": OnTaskCardOpen(m); break;
                     case "tkcrd:apply": OnTaskCardApply(m); break;
+                    case "cert:save":
+                        _data.SaveCertPassword((string)m["password"] ?? "");
+                        PostCertState();
+                        break;
+                    case "cert:clear":
+                        _data.SaveCertPassword("");
+                        PostCertState();
+                        break;
+                    case "doc:savepc": OnSavePc(m); break;
+                    case "doc:savepc:skip": _saveSkip = true; break;
                     case "tkcrd:learn":
                         // 사람이 과제카드 창에서 직접 고른 카드 (제목 낱말과 카드만)
                         _data.AddTaskCard(m["record"]?.ToObject<TaskCardRecord>());
@@ -670,6 +683,7 @@ namespace GongmunHelper.App
         {
             _panel.ClearPending();
             _panel.Post(new { type = "init", version = Version, demo = _demo, staff = _data.Staff, history = _data.History, settings = _data.Settings, dict = _deptDict, duty = _dutyDict, taskCards = _data.TaskCards, taskCardOn = _demo || _sel.TaskCard != null });
+            PostCertState();
             if (_tkList != null) _panel.Post(_tkList);
             if (_updState != null) _panel.Post(_updState);
             if (_demo) _panel.Post(new { type = "list", page = _data.Settings.Role == "vp" ? "sanctn" : "receipt", state = "ok", rows = Demo.ListRows(_data.Settings.Role == "vp") });
@@ -901,6 +915,117 @@ namespace GongmunHelper.App
 
         // ── 과제카드 편철 ───────────────────────────────────────
 
+        // ── 인증서 암호 자동 입력 (2026-12-04 사용자 지시) ─────────────
+
+        private bool _finishRunning;
+
+        private void PostCertState()
+        {
+            var (saved, paused) = _data.CertState();
+            _panel.Post(new { type = "cert:state", saved, paused, available = _sel.CertLogin != null });
+        }
+
+        /// <summary>
+        /// 인증서 로그인 창이 떴다. 공문 창을 여는 중에 뜬 창에만 암호를 넣는다:
+        /// 주인 창이 문서관리카드이고, 문서처리 창이 없고, 이 프로그램이 [문서처리]를 누르는 중이 아닐 때.
+        /// (결재·서명 단계에서 뜨는 인증서 창은 사람이 넣는다)
+        /// </summary>
+        private void OnCertDialog(IntPtr dlg, IntPtr owner)
+        {
+            if (_demo || _sel.CertLogin == null) return;
+            string pw = _data.CertPasswordForUse();
+            if (pw == null) { Log.Info("cert.not_set"); return; }
+            if (_finishRunning) { Log.Info("cert.skip_finishing"); return; }
+            RunSta("gh-cert", () =>
+            {
+                var wins = new WxsWindows(_sel);
+                bool ownerIsCard = owner != IntPtr.Zero && wins.FindPage(owner, _sel.DocCard) != null;
+                bool processOpen = _sel.DocProcess != null && wins.FindDialog(_sel.DocProcess) != null;
+                Log.Info("cert.owner", ownerIsCard, processOpen);
+                if (!ownerIsCard || processOpen)
+                {
+                    _ui.BeginInvoke(new Action(() => _tray.Balloon("인증서 암호 창이 떴어요. 공문을 여는 창이 아니라서 직접 넣어 주세요.")));
+                    return;
+                }
+                if (!CertLogin.IsCertWindow(_sel, wins, dlg, out var page)) return;
+                var r = new CertLogin(_sel).Run(new WxsScreen(dlg, page), pw, 15000, 20000, _sel.Timeouts.PollMs);
+                pw = null;
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    if (r.Outcome == CertLoginOutcome.Rejected)
+                    {
+                        _data.PauseCertPassword();
+                        PostCertState();
+                    }
+                    if (r.Outcome != CertLoginOutcome.Done && r.Code != "cert.closed" && r.UserMessage != null)
+                    {
+                        _panel.Post(new { type = "error", message = r.UserMessage });
+                        _tray.Balloon(r.UserMessage);
+                    }
+                }));
+            });
+        }
+
+        // ── PC저장 → (사람이 저장) → 이어서 접수 ─────────────────────
+
+        private volatile bool _saveSkip;
+        private bool _saveRunning;
+
+        /// <summary>
+        /// 문서관리카드의 [PC저장](💾)을 눌러 저장 창을 띄우고, 사람이 저장을 마쳐 그 창들이 모두 닫힐 때까지 기다린다.
+        /// 저장 창 안의 선택·폴더·알림은 누르지 않는다. 끝나면 UI가 과제카드 창을 띄운다 (본인 접수 '저장 후 편철').
+        /// </summary>
+        private void OnSavePc(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            if (_running || _tkRunning || _saveRunning || _finishRunning) return;
+            if (_demo)
+            {
+                _ = Task.Delay(1500).ContinueWith(_ => _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "savepc:result", cardId, state = "done", message = "PC저장을 마쳤어요. (시연)" }))));
+                return;
+            }
+            IntPtr card = CardById(cardId);
+            if (card == IntPtr.Zero) { _panel.Post(new { type = "savepc:result", cardId, state = "failed", message = "공문 창이 바뀌었어요. 공문을 다시 열어 주세요." }); return; }
+            _saveRunning = true;
+            _saveSkip = false;
+            Log.Info("savepc.start");
+            RunSta("gh-savepc", () =>
+            {
+                string state = "failed", message;
+                try
+                {
+                    var wins = new WxsWindows(_sel);
+                    var doc = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                    if (doc == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못했어요.");
+                    var before = new HashSet<IntPtr>(wins.TopWindows());
+                    string token = doc.Page.PostCall(_sel.DocCard.Script("savePc"));
+                    // 1) 저장 창이 뜰 때까지
+                    bool opened = Waiter.Until(() => !doc.IsAlive || wins.TopWindows().Any(h => !before.Contains(h)) || doc.Page.PostResult(token) == false,
+                        _sel.Timeouts.OpenLineDialogMs, 150);
+                    if (!doc.IsAlive) throw new StopException(StopCode.WindowClosed, "공문 창이 닫혔어요.");
+                    if (!opened || !wins.TopWindows().Any(h => !before.Contains(h)))
+                        throw new StopException(StopCode.VerifyTimeout, "PC저장 창이 열리지 않았어요. 💾 버튼을 직접 눌러 주세요.");
+                    _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "savepc:result", cardId, state = "waiting", message = "PC저장 창에서 저장을 마쳐 주세요. 창이 모두 닫히면 과제카드를 띄워요." })));
+                    // 2) 사람이 저장을 마치고 새로 뜬 창(저장·폴더 고르기·알림)이 모두 닫힐 때까지. 1.5초 동안 조용해야 끝으로 본다
+                    var quiet = System.Diagnostics.Stopwatch.StartNew();
+                    bool finished = Waiter.Until(() =>
+                    {
+                        if (!doc.IsAlive || _saveSkip) return true;
+                        if (wins.TopWindows().Any(h => !before.Contains(h))) { quiet.Restart(); return false; }
+                        return quiet.ElapsedMilliseconds >= 1500;
+                    }, 30 * 60 * 1000, 250);
+                    if (!doc.IsAlive) throw new StopException(StopCode.WindowClosed, "공문 창이 닫혔어요.");
+                    if (_saveSkip) { state = "skipped"; message = "저장을 기다리지 않고 넘어갔어요."; }
+                    else if (!finished) throw new StopException(StopCode.VerifyTimeout, "PC저장 창이 30분 동안 닫히지 않아 멈췄어요.");
+                    else { state = "done"; message = "PC저장 창이 닫혔어요."; }
+                    Log.Info("savepc." + state);
+                }
+                catch (StopException ex) { message = ex.UserMessage; Log.Warn("savepc.stop", ex.Code); }
+                catch (Exception) { message = "PC저장을 열지 못했어요. 💾 버튼을 직접 눌러 주세요."; Log.Error("savepc.unexpected"); }
+                _ui.BeginInvoke(new Action(() => { _saveRunning = false; _panel.Post(new { type = "savepc:result", cardId, state, message }); }));
+            });
+        }
+
         private static void RunSta(string name, Action work)
         {
             var th = new Thread(() =>
@@ -919,6 +1044,7 @@ namespace GongmunHelper.App
         private void OnTaskCardOpened(IntPtr dlg, IntPtr owner)
         {
             if (_tkRunning || _running) return;   // 편철·지정 중에 연 창은 그 시나리오가 다룬다
+            if (_saveRunning || _finishRunning) { Log.Info("tkcrd.ignored_busy"); return; }   // 저장·문서처리 중에 늦게 뜬 창은 목록으로 되돌리지 않음
             IntPtr card = owner != IntPtr.Zero && NativeUi.IsWindow(owner) ? owner : _active;
             if (card == IntPtr.Zero) return;
             _tkDlg = dlg;
@@ -927,6 +1053,7 @@ namespace GongmunHelper.App
             string cardId = CardId(card);
             _panel.Post(new { type = "tkcrd:reading", cardId });
             if (_panel.DockedTo != card) _panel.DockTo(card, makeRoom: true);
+            else _panel.BringAboveCard();
 
             var dc = _sel.DocCard;
             RunSta("gh-tkcrd-read", () =>
@@ -1037,7 +1164,8 @@ namespace GongmunHelper.App
                                 if (ran != null)
                                 {
                                     // 끝났는데 창이 없음 → 창이 막 만들어지는 중일 수 있어 잠깐 더 본다
-                                    if (Waiter.Until(() => TaskCardScenario.FindDialog(_sel, wins, card) != null, 800, 100)) opened = true;
+                                    // 느린 PC에서는 스크립트가 끝나고 몇 초 뒤에 창이 뜬다 (바로 다시 누르면 창이 두 개 뜸)
+                                    if (Waiter.Until(() => TaskCardScenario.FindDialog(_sel, wins, card) != null || !doc.IsAlive, 6000, 100)) opened = TaskCardScenario.FindDialog(_sel, wins, card) != null;
                                     return true;
                                 }
                                 return false;
@@ -1067,7 +1195,7 @@ namespace GongmunHelper.App
             string id = ((string)m["id"] ?? "").Trim();
             string name = ((string)m["name"] ?? "").Trim();
             var record = m["record"]?.ToObject<TaskCardRecord>();
-            if (_running || _tkRunning || id.Length == 0 || name.Length == 0) return;
+            if (_running || _tkRunning || _saveRunning || _finishRunning || id.Length == 0 || name.Length == 0) return;
             if (_demo) { _ = DemoTaskCardApplyAsync(cardId, name, record); return; }
 
             IntPtr card = _tkDlg != IntPtr.Zero && CardId(_tkCard) == cardId ? _tkCard
@@ -1163,7 +1291,7 @@ namespace GongmunHelper.App
         private void OnFinishProcess(JObject m)
         {
             string cardId = (string)m["cardId"];
-            if (_running || _tkRunning) return;
+            if (_running || _tkRunning || _saveRunning || _finishRunning) return;
             if (_demo)
             {
                 _panel.Post(new { type = "finish:result", cardId, state = "done", message = "문서처리를 마쳤어요. (시연)" });
@@ -1176,6 +1304,7 @@ namespace GongmunHelper.App
             string expectKind = (string)m["kind"];
             var expectBasis = (m["basis"] as JArray ?? new JArray()).Select(x => (string)x).ToList();
             Log.Info("finish.process");
+            _finishRunning = true;
             RunSta("gh-finish", () =>
             {
                 string state, message;
@@ -1234,7 +1363,7 @@ namespace GongmunHelper.App
                 }
                 catch (StopException ex) { state = "failed"; message = ex.UserMessage; }
                 catch (Exception) { Log.Error("finish.unexpected"); state = "failed"; message = "[문서처리]를 누르지 못했어요. 직접 눌러 주세요."; }
-                _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "finish:result", cardId, state, message })));
+                _ui.BeginInvoke(new Action(() => { _finishRunning = false; _panel.Post(new { type = "finish:result", cardId, state, message }); }));
             });
         }
 

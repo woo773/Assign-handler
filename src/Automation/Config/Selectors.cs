@@ -30,6 +30,12 @@ namespace GongmunHelper.Automation.Config
         public Screen TaskCard =>
             Screens.TryGetValue("taskCard", out var s) && s.IsTaskCardUsable ? s : null;
 
+        /// <summary>인증서 로그인 창 (공문을 열 때 암호를 묻는 창). 설정이 모자라면 null (암호 자동 입력을 끈다).</summary>
+        public Screen CertLogin =>
+            Screens.TryGetValue("certLogin", out var s) && !string.IsNullOrEmpty(s.UrlContains) && !string.IsNullOrEmpty(s.WindowClass)
+            && s.HasElement("dialog") && s.HasElement("certList") && s.Names.ContainsKey("password")
+            && s.Options.ContainsKey("selectedRowClass") && s.Options.ContainsKey("confirmClass") ? s : null;
+
         public Screen Get(string key)
         {
             if (!Screens.TryGetValue(key, out var s))

@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.03-1",
+  "version": "2026.12.04-1",
   "comment": "웹 페이지 메시지(알림창) 처리 목록. allow에 '정확히 일치'하는 문구만 자동으로 [확인]을 누른다. neverAuto에 포함된 낱말이 하나라도 있으면 허용 목록보다 우선하여 항상 멈춘다.",
   "allow": [
     { "text": "본문이 복사되었습니다.", "button": "확인", "context": "copyBody" },
@@ -7,6 +7,8 @@
     { "text": "정상적으로 처리되었습니다.", "button": "확인", "context": "receipt", "comment": "접수 완료 안내 (2026-12-03 실제 문구 확인)" },
     { "text": "정상적으로 처리되었습니다.", "button": "확인", "context": "docProcess", "comment": "문서처리 완료 안내" },
     { "text": "정상적으로 처리되었습니다.", "button": "확인", "context": "sanctnProcess", "comment": "교감·부장 결재대기 배부 완료 안내" },
+    { "text": "정상적으로 처리되었습니다. 결재완료후 결재완료한 문서가 그대로 보이는 경우, 목록 새로고침을 하시기 바랍니다.", "button": "확인", "context": "docProcess", "comment": "교감 본인 접수 문서처리 완료 안내 (2026-12-04 실제 문구 확인, 사용자 지시)" },
+    { "text": "정상적으로 처리되었습니다. 결재완료후 결재완료한 문서가 그대로 보이는 경우, 목록 새로고침을 하시기 바랍니다.", "button": "확인", "context": "sanctnProcess", "comment": "교감·부장 결재대기 배부 완료 안내 (2026-12-04 실제 문구 확인, 사용자 지시)" },
     { "text": "문서를 결재하시겠습니까 ?", "button": "확인", "context": "sanctnProcess", "overridesNeverAuto": true, "comment": "교감·부장이 결재경로를 지정한 뒤 문서처리 창 [확인] 뒤 (2026-12-03 사용자 지시)" },
     { "text": "문서를 결재하시겠습니까 ?", "button": "확인", "context": "docProcess", "overridesNeverAuto": true, "comment": "본인 접수 공문 문서처리 창 [확인] 뒤 (2026-12-03 사용자 지시). 다른 단계에서는 그대로 멈춘다" }
   ],
