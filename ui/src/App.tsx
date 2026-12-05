@@ -110,6 +110,62 @@ export function App() {
     setBatch((b) => (b ? { ...b, current: it.row.title } : b));
     listAssign(it.row, it.people, it.record, it.summary);
   };
+  /**
+   * 하나씩 차례로 열면서 처리하기: 목록 맨 위부터 한 건씩 연다. 그 공문의 접수·편철(문서처리)·배부를 마치거나
+   * 공문 창이 닫히면 목록을 새로 읽고 아직 열지 않은 다음 공문을 연다 (이번에 연 공문은 다시 열지 않음).
+   */
+  const seqOn = useRef(false);
+  /** 목록을 새로 읽어 다음 공문을 열려는 중 */
+  const seqWait = useRef(false);
+  const seqVisited = useRef<Set<string>>(new Set());
+  /** 지금 차례 공문 창 (열린 뒤 알게 됨) */
+  const seqCard = useRef<string | null>(null);
+  const seqOpenedAt = useRef(0);
+  const seqCount = useRef(0);
+  const [seq, setSeq] = useState<{ state: 'running' | 'finished' | 'stopped'; count: number; title: string; message?: string } | null>(null);
+  const seqStop = (message?: string) => {
+    if (!seqOn.current) return;
+    seqOn.current = false; seqWait.current = false; seqCard.current = null;
+    setSeq((q) => (q ? { ...q, state: 'stopped', message } : q));
+  };
+  const seqStart = () => {
+    seqOn.current = true; seqWait.current = true; seqCard.current = null;
+    seqVisited.current = new Set(); seqCount.current = 0;
+    setSeq({ state: 'running', count: 0, title: '' });
+    send({ type: 'list:refresh' });
+  };
+  /** 지금 공문을 마쳤다(또는 [다음 공문]) → 잠시 뒤 목록을 새로 읽고 다음 공문을 연다 */
+  const seqNextRef = useRef<() => void>(() => {});
+  seqNextRef.current = () => {
+    if (!seqOn.current || seqWait.current) return;
+    seqWait.current = true; seqCard.current = null;
+    setTimeout(() => { if (seqOn.current) send({ type: 'list:refresh' }); }, 1200);
+  };
+  /** 새로 읽은 목록에서 아직 열지 않은 맨 위 공문을 연다 */
+  const seqOpenRef = useRef<(rows: WebRow[], state: ListState, page: ListPage) => void>(() => {});
+  seqOpenRef.current = (rows, state, page) => {
+    if (!seqOn.current || !seqWait.current || state === 'reading') return;
+    if (state !== 'ok') { seqStop('크롬 K-에듀파인 목록을 찾지 못했어요. 목록 화면을 연 뒤 다시 눌러 주세요.'); return; }
+    const next = rows.find((r) => !seqVisited.current.has(r.key));
+    if (!next) {
+      seqOn.current = false; seqWait.current = false;
+      setSeq((q) => (q ? { ...q, state: 'finished', title: '' } : q));
+      return;
+    }
+    seqVisited.current.add(next.key);
+    seqWait.current = false;
+    seqCount.current += 1;
+    const n = seqCount.current;
+    seqOpenedAt.current = Date.now();
+    setSeq({ state: 'running', count: n, title: next.title });
+    listOpened.current = { row: next, page, at: Date.now() };
+    send({ type: 'list:open', key: next.key });
+    // 1분이 지나도 공문 창이 열리지 않으면 멈춘다 (알림창·로그인 등)
+    setTimeout(() => {
+      if (seqOn.current && !seqWait.current && seqCount.current === n && seqCard.current === null)
+        seqStop('공문 창이 열리지 않아서 멈췄어요. 크롬에 알림창이 떴는지 확인해 주세요.');
+    }, 60000);
+  };
   /** 편철 뒤 마무리 (공개 여부 확인 → 문서처리) */
   const [finish, setFinish] = useState<FinishState | null>(null);
   const readFinish = (cardId: string) => {
@@ -168,10 +224,12 @@ export function App() {
           setRegister({ fileName: m.fileName, text: m.text, problem: m.problem, seq: Date.now() });
           setView('settings');
           break;
-        case 'list': setListRows(m.rows); setListState(m.state); setListPage(m.page); break;
+        case 'list': setListRows(m.rows); setListState(m.state); setListPage(m.page); seqOpenRef.current(m.rows, m.state, m.page); break;
         case 'list:reading': setListState('reading'); break;
         case 'list:opened': setPhase((p) => (p.kind === 'running' ? { ...p, cardId: m.cardId } : p)); break;
-        case 'doc:reading': listFlow.current = false; setPhase({ kind: 'reading', cardId: m.cardId }); setView((v) => (v === 'setup' ? v : 'home')); break;
+        case 'doc:reading':
+          if (seqOn.current && !seqWait.current && seqCard.current === null && Date.now() - seqOpenedAt.current < 120000) seqCard.current = m.cardId;
+          listFlow.current = false; setPhase({ kind: 'reading', cardId: m.cardId }); setView((v) => (v === 'setup' ? v : 'home')); break;
         case 'doc': {
           // 창에서 제목을 못 읽었고, 방금 목록에서 연 공문이면 목록의 제목·보낸 곳으로 채운다
           const lo = listOpened.current;
@@ -204,6 +262,7 @@ export function App() {
           });
           break;
         case 'doc:closed':
+          if (seqOn.current && seqCard.current === m.cardId) seqNextRef.current();   // 차례 공문 창을 닫음 → 다음
           setPhase((p) => ('cardId' in p && p.cardId === m.cardId && p.kind !== 'running' ? { kind: 'none' } : p));
           setTk((t) => (t && t.cardId === m.cardId && t.status !== 'running' ? null : t));
           break;
@@ -258,6 +317,7 @@ export function App() {
         case 'tkcrd:cache': tkCacheRef.current = { at: m.at, cards: m.cards }; break;
         case 'cert:state': setCert({ saved: m.saved, paused: m.paused, available: m.available }); break;
         case 'finish:result':
+          if (seqOn.current && seqCard.current === m.cardId && (m.state === 'done' || m.state === 'closed')) seqNextRef.current();
           setFinish((f) => (f && f.cardId === m.cardId ? { ...f, status: 'result', result: { state: m.state, message: m.message } } : f));
           break;
         case 'tkcrd:stopped': setTk({ status: 'stopped', cardId: m.cardId, message: m.message, canRetry: tkLast.current?.cardId === m.cardId }); break;
@@ -276,6 +336,8 @@ export function App() {
             kind: 'done', cardId: 'cardId' in p ? p.cardId : '', result: m.result, summary: pendingSummary.current, viewers: pendingViewers.current,
             receipt: listFlow.current ? listPageRef.current === 'receipt' : !!lastDoc.current?.info.receipt,
           }));
+          // 차례로 처리: 접수·문서처리까지 마쳤으면 다음 공문 (아니면 사람이 마무리하고 창을 닫을 때)
+          if (seqOn.current && seqCard.current && m.result.received) seqNextRef.current();
           if (batchOn.current) {
             // 일괄 배부: [접수]까지 마쳤으면 다음 건. 그렇지 않으면(사람이 마무리할 차례) 멈춘다
             if (m.result.received) {
@@ -357,6 +419,19 @@ export function App() {
             )}
           </div>
         )}
+        {view === 'home' && seq && (
+          <div class="batch-run" role="status">
+            {seq.state === 'running' && (
+              <>차례로 처리 중 <b>{seq.count || 1}번째</b>{seq.title ? <> — {seq.title}</> : ' — 목록 읽는 중…'}{' '}
+                <span class="row">
+                  <button class="link" onClick={() => seqNextRef.current()} title="이 공문은 그대로 두고 다음 공문을 열어요">다음 공문</button>
+                  <button class="link" onClick={() => { seqStop(); setSeq(null); }}>그만하기</button>
+                </span></>
+            )}
+            {seq.state === 'finished' && <>✓ 목록의 공문을 모두 열었어요 ({seq.count}건). <button class="link" onClick={() => setSeq(null)}>닫기</button></>}
+            {seq.state === 'stopped' && <>차례로 처리를 멈췄어요. {seq.message ?? ''} <button class="link" onClick={() => setSeq(null)}>닫기</button></>}
+          </div>
+        )}
         {view === 'home' && tk && (
           <TaskCardBox
             key={tk.cardId + ':' + tk.status + (tk.status === 'list' ? tk.cards.length : '')}
@@ -423,6 +498,8 @@ export function App() {
               }
             }}
             onListRefresh={() => send({ type: 'list:refresh' })}
+            onSeq={seqStart}
+            seqBusy={!!seq && seq.state === 'running' || !!batch && batch.state === 'running'}
             backToList={() => { listFlow.current = false; setPhase({ kind: 'none' }); send({ type: 'list:refresh' }); setBatch((b) => (b && b.state !== 'running' ? null : b)); }}
             goStaff={() => setView('staff')}
             fixId={(key) => { setStaffFocus({ key, seq: Date.now() }); setView('staff'); }}
@@ -484,6 +561,8 @@ function Home(props: {
   onListOpen: (row: WebRow) => void;
   onListSelf: (row: WebRow, record: HistoryRecord) => void;
   onListRefresh: () => void;
+  onSeq: () => void;
+  seqBusy: boolean;
   backToList: () => void;
 }) {
   const { phase } = props;
@@ -497,7 +576,17 @@ function Home(props: {
       return (
         <ReceiptList rows={props.list.rows} state={props.list.state} page={props.settings.role === 'clerk' ? 'receipt' : 'sanctn'} staff={props.staff} history={props.history}
           settings={props.settings} dict={props.dict} duty={props.duty}
-          onAssign={props.onListAssign} onBatch={props.onBatch} onOpen={props.onListOpen} onSelf={props.onListSelf} onRefresh={props.onListRefresh} goStaff={props.goStaff} />
+          onAssign={props.onListAssign} onBatch={props.onBatch} onOpen={props.onListOpen} onSelf={props.onListSelf} onRefresh={props.onListRefresh} goStaff={props.goStaff}
+          onSeq={props.onSeq} seqBusy={props.seqBusy} />
+      );
+    }
+    // 교사: 결재대기 목록을 읽었으면 [열기]와 [하나씩 차례로 열면서 처리하기]만
+    if (props.settings.role === 'teacher' && props.list.rows.length > 0) {
+      return (
+        <ReceiptList rows={props.list.rows} state={props.list.state} page="sanctn" staff={props.staff} history={props.history}
+          settings={props.settings} dict={props.dict} duty={props.duty} simple
+          onAssign={props.onListAssign} onOpen={props.onListOpen} onSelf={props.onListSelf} onRefresh={props.onListRefresh} goStaff={props.goStaff}
+          onSeq={props.onSeq} seqBusy={props.seqBusy} />
       );
     }
     return <Idle {...props} />;

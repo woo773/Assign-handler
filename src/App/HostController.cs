@@ -349,10 +349,10 @@ namespace GongmunHelper.App
 
         // ── 크롬 목록에서 배부 (주무관: 접수대기, 교감: 결재대기) ──────
 
-        /// <summary>역할별 목록 화면: 주무관 = receipt(접수대기), 교감 = sanctn(결재대기), 그 밖은 null</summary>
+        /// <summary>역할별 목록 화면: 주무관 = receipt(접수대기), 교감·부장·교사 = sanctn(결재대기). 교사는 [열기]·차례로 열기만 (지정 없음)</summary>
         private string ListPageKey =>
             _data.Settings.Role == "clerk" ? "receipt"
-            : _data.Settings.Role == "vp" || _data.Settings.Role == "head" ? "sanctn" : null;
+            : _data.Settings.Role == "vp" || _data.Settings.Role == "head" || _data.Settings.Role == "teacher" ? "sanctn" : null;
 
         /// <summary>목록에서 배부하는 역할이고 그 목록 설정이 있는가</summary>
         private bool ListMode => !_demo && _web != null && _web.Page(ListPageKey) != null;
@@ -440,6 +440,7 @@ namespace GongmunHelper.App
         {
             if (_running || _pendingOpen != null) return;
             if (!ListMode && !_demo) return;
+            if (_data.Settings.Role == "teacher") return;   // 교사는 목록에서 지정하지 않는다 (열기만)
             var row = _demo ? new WebRow { Title = "", DocNo = "" } : RowOf(m);
             if (row == null) { _panel.Post(new { type = "error", message = "목록이 바뀌었어요. 목록을 새로 읽어 주세요." }); return; }
             var plan = BuildPlan(m);

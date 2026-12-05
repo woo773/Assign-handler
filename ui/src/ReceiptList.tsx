@@ -52,8 +52,15 @@ export function ReceiptList(props: {
   onSelf: (row: WebRow, record: HistoryRecord) => void;
   onRefresh: () => void;
   goStaff: () => void;
+  /** [하나씩 차례로 열면서 처리하기] (없으면 버튼 숨김) */
+  onSeq?: () => void;
+  /** 차례로 처리하는 중 (버튼 잠금) */
+  seqBusy?: boolean;
+  /** 교사: 지정 없이 목록과 [열기]만 */
+  simple?: boolean;
 }) {
   const { rows, state, staff, page } = props;
+  const simple = !!props.simple;
   const T = PAGE_TEXT[page];
   /** 줄마다 사용자가 바꾼 담당자 (staffKey, '' = 고르지 않음) */
   const [picks, setPicks] = useState<Record<string, string>>({});
@@ -61,7 +68,7 @@ export function ReceiptList(props: {
   const [selfDone, setSelfDone] = useState<Set<string>>(new Set());
   /** 일괄 배부로 고른 줄 */
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const canBatch = !!props.onBatch;
+  const canBatch = !!props.onBatch && !simple;
 
   const sugs = useMemo(
     () => rows.map((r) => {
@@ -80,11 +87,11 @@ export function ReceiptList(props: {
     return (
       <section class="empty">
         <div class="empty-mark" aria-hidden="true">📥</div>
-        <h2>{T.name} 목록에서 바로 배부해요</h2>
+        <h2>{simple ? `${T.name} 공문을 차례로 열어요` : `${T.name} 목록에서 바로 배부해요`}</h2>
         <p>{state === 'noBrowser'
           ? '크롬에서 K-에듀파인을 열어 주세요.'
-          : `크롬 K-에듀파인에서 ${T.path}를 열면 제목만 보고 담당자를 추천해요.`}</p>
-        {page === 'sanctn' && <p class="muted small">공문을 열어도 지금처럼 문서관리카드 옆에서 추천해요.</p>}
+          : simple ? `크롬 K-에듀파인에서 ${T.path}를 열면 목록을 읽어요.` : `크롬 K-에듀파인에서 ${T.path}를 열면 제목만 보고 담당자를 추천해요.`}</p>
+        {page === 'sanctn' && <p class="muted small">공문을 열어도 지금처럼 문서관리카드 옆에서 {simple ? '도와 드려요' : '추천해요'}.</p>}
         <button class="secondary" onClick={props.onRefresh}>목록 다시 읽기</button>
       </section>
     );
@@ -106,9 +113,26 @@ export function ReceiptList(props: {
       {staff.length === 0 && (
         <div class="banner warn">담당자 명단이 비어 있어요. <button class="link" onClick={props.goStaff}>담당자 등록하기</button></div>
       )}
-      {rows.length === 0 && <p class="muted center">배부할 공문이 없어요.</p>}
+      {props.onSeq && rows.length > 0 && (
+        <div class="seq-start">
+          <button class="primary" disabled={!!props.seqBusy || state === 'reading'} onClick={props.onSeq}>하나씩 차례로 열면서 처리하기</button>
+          <p class="muted small">맨 위 공문부터 하나씩 열어요. {simple ? '처리를 마치거나' : '접수·편철·배부를 마치거나'} 공문 창을 닫으면 다음 공문이 저절로 열려요.</p>
+        </div>
+      )}
+      {rows.length === 0 && <p class="muted center">{simple ? '결재대기 공문이 없어요.' : '배부할 공문이 없어요.'}</p>}
       <ul class="plain rlist-items">
-        {sugs.map(({ row, info, s }) => (
+        {sugs.map(({ row, info, s }) => simple ? (
+          <li key={row.key} class="ritem">
+            <div class="ritem-top"><p class="doc-title" title={row.title}>{row.title}</p></div>
+            <p class="doc-meta">
+              {row.dept && <span>{row.dept}</span>}
+              {row.docNo && <span>{row.docNo}</span>}
+            </p>
+            <div class="row">
+              <button class="secondary sm" onClick={() => props.onOpen(row)} title="공문을 열어요">열기</button>
+            </div>
+          </li>
+        ) : (
           <Item key={row.key} row={row} s={s} selfTag={T.selfTag} selfDone={T.selfDone} staff={staff} sorted={sorted}
             pick={picks[row.key]} done={selfDone.has(row.key)}
             check={canBatch ? { on: checked.has(row.key), enabled: checkable.includes(row.key), toggle: () => {
@@ -130,7 +154,7 @@ export function ReceiptList(props: {
             onOpen={() => props.onOpen(row)} />
         ))}
       </ul>
-      {props.onBatch && (
+      {props.onBatch && !simple && (
         <div class="batch-bar">
           {props.settings.autoConfirm ? (
             <>
@@ -144,13 +168,13 @@ export function ReceiptList(props: {
           )}
         </div>
       )}
-      <p class="hint">
+      {!simple && <p class="hint">
         [지정]을 누르면 공문을 열고 결재경로에 담당자를 넣어요.{' '}
         {props.settings.autoConfirm
           ? <>결재경로설정 [확인]과 <b>{props.page === 'receipt' ? '[접수]' : '[문서처리]'}까지</b> 눌러요. </>
           : <>{props.settings.autoConfirm ? '결재경로설정 [확인]까지 눌러요.' : '결재경로설정 [확인] 직전에 멈춰요.'}{' '}<b>{T.finish} 직접</b> 눌러 주세요. </>}
         애매하면 [열기]로 읽어 보고 배부하세요.
-      </p>
+      </p>}
     </section>
   );
 }

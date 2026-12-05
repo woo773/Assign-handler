@@ -301,4 +301,7 @@ fieldset.kind small { font-size: 12px; }
 .ritem.checked { border-color: var(--accent); background: var(--accent-soft); }
 .batch-bar { position: sticky; bottom: 0; background: var(--bg, var(--surface)); padding: 10px 0 4px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
 .batch-bar .primary { width: 100%; }
+.seq-start { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; }
+.seq-start .primary { width: 100%; }
+.seq-start p { margin: 0; }
 .batch-run { border: 1px solid var(--accent); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 10px; background: var(--accent-soft); font-size: 13px; }
