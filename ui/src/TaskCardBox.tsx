@@ -166,6 +166,8 @@ export interface FinishState {
   canProcess?: boolean;
   problem?: string | null;
   result?: { state: string; message: string };
+  /** 설정에 따라 묻지 않고 바로 문서처리 중 */
+  auto?: boolean;
 }
 
 /**
@@ -195,6 +197,7 @@ export function FinishBox(props: { f: FinishState; onRead: () => void; onProcess
         </p>
       ) : (
         <>
+          {f.auto && f.status === 'processing' && <p class="muted small" role="status">설정에 따라 이 공개 여부 그대로 문서처리하고 있어요…</p>}
           <p class="muted small">공개 여부가 맞지 않으면 문서관리카드에서 고친 뒤 [다시 읽기]를 눌러 주세요. 누르면 [문서처리]와 문서처리 창의 [확인]까지 눌러 드려요(의견을 적었거나 공개 여부가 바뀌면 멈춰요).</p>
           <div class="actions">
             <button class="primary" disabled={!f.canProcess || f.status === 'processing'} onClick={props.onProcess}>

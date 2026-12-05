@@ -55,16 +55,53 @@ namespace GongmunHelper.Automation.Reading
             info.OrigDocRegNo = Get(page, "origDocRegNo", info);
             if (info.Title == null) info.Missing.Add("title");
 
-            // 첨부: 줄 단위 글자 (`확인 필요`: HSFileBox가 ActiveX인지, 파일명 외 크기 표기가 섞이는지)
-            string att = page.Text(_s.Id("attachments"));
-            if (att == null) info.Missing.Add("attachments");
-            else
-                info.Attachments = att.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+            // 첨부: 첨부 칸 안의 파일 이름 링크(A.filename)만. 칸 전체 글자는 용량·공개여부·숨은 번호가 섞여
+            // 'xlsx2'처럼 이름 뒤에 숫자가 붙고 개수도 틀린다.
+            dynamic box = page.El(_s.Id("attachments"));
+            if (box == null) info.Missing.Add("attachments");
+            else info.Attachments = AttachmentNames(box);
 
             info.ApprLineRows = ApprLineRows(page);
             info.ElapsedMs = sw.ElapsedMilliseconds;
             return info;
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex ExtWithDigits = new System.Text.RegularExpressions.Regex(
+            @"^(.*\.(?:xlsx|xlsm|xls|hwpx|hwp|hwt|pdf|csv|docx|doc|pptx|ppt|odt|ods|txt|zip|jpg|jpeg|png|gif))\d+$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        private static readonly System.Text.RegularExpressions.Regex HasExt = new System.Text.RegularExpressions.Regex(
+            @"\.[A-Za-z][A-Za-z0-9]{1,4}$");
+
+        /// <summary>파일 이름 끝 확장자 뒤에 붙은 숫자를 뗀다 ('명단.xlsx2' → '명단.xlsx', 'a.hwpx5' → 'a.hwpx').</summary>
+        public static string CleanAttachmentName(string name)
+        {
+            string n = (name ?? "").Trim();
+            var m = ExtWithDigits.Match(n);
+            return m.Success ? m.Groups[1].Value : n;
+        }
+
+        /// <summary>첨부 칸의 파일 이름들. 이름 링크(class = options.attachmentNameClass)가 없으면 줄 글자 중 파일 이름 모양인 것만.</summary>
+        private List<string> AttachmentNames(dynamic box)
+        {
+            string cls = _s.Options.TryGetValue("attachmentNameClass", out var c) && !string.IsNullOrEmpty(c) ? c : null;
+            var names = new List<string>();
+            if (cls != null)
+            {
+                foreach (var a in IePage.Tags(box, "A"))
+                {
+                    string k = IePage.Prop(a, "className") ?? "";
+                    if (!k.Split(' ').Contains(cls)) continue;
+                    string t = CleanAttachmentName(IePage.TextOf(a));
+                    if (t.Length > 0) names.Add(t);
+                }
+                if (names.Count > 0) return names;
+            }
+            string all = IePage.TextOf(box) ?? "";
+            return all.Split(new[] { '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(CleanAttachmentName)
+                .Where(x => x.Length > 0 && HasExt.IsMatch(x))
+                .ToList();
         }
 
         /// <summary>현재 결재선 표(apprLines)의 줄 글자. 표가 아니면 전체 글자 1줄.</summary>

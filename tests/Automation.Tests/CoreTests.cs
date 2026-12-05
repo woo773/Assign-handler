@@ -24,6 +24,16 @@ namespace GongmunHelper.Automation.Tests
         }
 
         [Fact]
+        public void 첨부_이름_확장자_뒤_숫자를_뗀다()
+        {
+            Assert.Equal("대상자 추천 명단.xlsx", GongmunHelper.Automation.Reading.DocCardReader.CleanAttachmentName("대상자 추천 명단.xlsx2"));
+            Assert.Equal("운영 계획.hwpx", GongmunHelper.Automation.Reading.DocCardReader.CleanAttachmentName("운영 계획.hwpx5"));
+            Assert.Equal("붙임1.hwp", GongmunHelper.Automation.Reading.DocCardReader.CleanAttachmentName(" 붙임1.hwp "));
+            Assert.Equal("2027 계획.pdf", GongmunHelper.Automation.Reading.DocCardReader.CleanAttachmentName("2027 계획.pdf"));
+            Assert.Equal("filename", Load().DocCard.Option("attachmentNameClass"));
+        }
+
+        [Fact]
         public void 인증서창과_PC저장_설정을_읽는다()
         {
             var s = Load();

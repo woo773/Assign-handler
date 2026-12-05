@@ -40,7 +40,7 @@ interface AttachState {
   files: { name: string; ok: boolean; problem: string | null; tables: string[][][] }[];
 }
 
-const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'save', orgName: '', role: '', me: '' };
+const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'save', autoFinish: false, orgName: '', role: '', me: '' };
 
 const CONF_TEXT: Record<Confidence, string> = {
   strong: '유력한 담당자예요',
@@ -168,6 +168,8 @@ export function App() {
   };
   /** 편철 뒤 마무리 (공개 여부 확인 → 문서처리) */
   const [finish, setFinish] = useState<FinishState | null>(null);
+  const finishRef = useRef<FinishState | null>(null);
+  finishRef.current = finish;
   const readFinish = (cardId: string) => {
     setFinish({ cardId, status: 'reading' });
     send({ type: 'finish:read', cardId });
@@ -299,11 +301,16 @@ export function App() {
           setTk({ status: 'done', cardId: m.cardId, name: m.name, draft: !!m.draft });
           if (!m.draft) readFinish(m.cardId);   // 기안은 과제카드만 넣고 끝 (문서처리 없음)
           break;
-        case 'finish:info':
+        case 'finish:info': {
+          // 설정 '접수한 공개·비공개 설정으로 바로 접수': 공개 여부를 읽었고 [문서처리]를 누를 수 있으면 묻지 않고 바로
+          const mine = finishRef.current?.cardId === m.cardId && finishRef.current.status === 'reading';
+          const auto = mine && settingsRef.current.autoFinish && !!m.canProcess && !m.problem && !!m.kind;
           setFinish((f) => (f && f.cardId === m.cardId
-            ? { cardId: m.cardId, status: 'ready', kind: m.kind, basis: m.basis ?? [], reason: m.reason ?? '', canProcess: !!m.canProcess, problem: m.problem ?? null }
+            ? { cardId: m.cardId, status: auto ? 'processing' : 'ready', kind: m.kind, basis: m.basis ?? [], reason: m.reason ?? '', canProcess: !!m.canProcess, problem: m.problem ?? null, auto }
             : f));
+          if (auto) send({ type: 'finish:process', cardId: m.cardId, kind: m.kind ?? null, basis: m.basis ?? [] });
           break;
+        }
         case 'savepc:result':
           // 저장 후 편철: 저장 창이 닫혔거나(또는 건너뜀·실패) → 과제카드 창을 띄운다
           {
@@ -1277,6 +1284,15 @@ function SettingsView(props: {
             ? '공문이 열리면 바로 과제카드를 추천해요. 과제카드를 누르면 바로 편철해요.'
             : '공문이 열리면 먼저 💾 PC저장 창을 열어 드려요. 저장을 마치면(또는 [이번엔 저장 없음]) 과제카드를 추천해요.'}</small>
         </fieldset>
+      )}
+      {s.role !== 'clerk' && (
+        <label class="toggle">
+          <input type="checkbox" checked={!!s.autoFinish} onChange={(e) => setS({ ...s, autoFinish: (e.target as HTMLInputElement).checked })} />
+          <span>
+            접수한 공개·비공개 설정으로 바로 접수
+            <small>켜면 편철한 뒤 대국민공개 여부를 묻지 않고, 문서관리카드에 들어 있는 공개·비공개(호수) 그대로 [문서처리]와 문서처리 창의 [확인]까지 눌러요. 의견이 적혀 있거나 처리구분·공개 여부가 다르면 멈춰요.</small>
+          </span>
+        </label>
       )}
       <label class="toggle">
         <input type="checkbox" checked={s.autoUpdate} onChange={(e) => setS({ ...s, autoUpdate: (e.target as HTMLInputElement).checked })} />
