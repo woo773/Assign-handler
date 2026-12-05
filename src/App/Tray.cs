@@ -18,7 +18,7 @@ namespace GongmunHelper.App
         {
             _ico = MakeIcon(demo);
             var menu = new ContextMenuStrip();
-            menu.Items.Add("패널 보기", null, (s, e) => ShowPanel?.Invoke());
+            menu.Items.Add("패널 보기 (F8)", null, (s, e) => ShowPanel?.Invoke());
             menu.Items.Add("담당자 관리", null, (s, e) => ShowStaff?.Invoke());
             menu.Items.Add("설정", null, (s, e) => ShowSettings?.Invoke());
             menu.Items.Add(new ToolStripSeparator());

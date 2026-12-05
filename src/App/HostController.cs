@@ -142,9 +142,11 @@ namespace GongmunHelper.App
             _tray.ShowSettings += () => { ShowPanelFromTray(); _panel.Post(new { type = "show", view = "settings" }); };
             _tray.OpenLogs += () => { try { Directory.CreateDirectory(Log.Directory); System.Diagnostics.Process.Start("explorer.exe", Log.Directory); } catch { } };
             _tray.Exit += () => System.Windows.Application.Current.Shutdown();
+            _panel.HotkeyPressed += TogglePanel;
 
             if (_demo)
             {
+                _panel.SetHotkey(true);   // 시연: 공문 창이 없으니 늘 켜 둔다
                 _panel.ShowStandalone();
                 _tray.Balloon("시연 모드로 실행했어요. 실제 공문 창은 건드리지 않아요.");
             }
@@ -171,6 +173,7 @@ namespace GongmunHelper.App
                     _webTimer.Tick += (s, e) => { if (WebFgActive()) RefreshList(false); };
                     _webTimer.Start();
                 }
+                UpdateHotkey(NativeUi.GetForegroundWindow());
 
                 if (_data.Staff.Count == 0)
                     _tray.Balloon("담당자 명단이 비어 있어요. 아이콘을 눌러 담당자를 먼저 등록해 주세요.");
@@ -286,11 +289,62 @@ namespace GongmunHelper.App
             _panel?.Post(_updState);
         }
 
+        /// <summary>
+        /// 패널 보기 (트레이·F8). 공문 창이 있으면 그 옆에, 없으면 에듀파인 크롬 창 옆에 붙인다.
+        /// 공문 창과 에듀파인 창이 화면 오른쪽 끝까지 차 있으면 패널 너비만큼 왼쪽으로 밀고, 패널을 닫으면 되돌린다.
+        /// </summary>
         private void ShowPanelFromTray()
         {
-            if (_active != IntPtr.Zero && NativeUi.IsWindow(_active)) _panel.DockTo(_active, makeRoom: true);
-            else if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin)) { _webHiddenByUser = false; _panel.DockToList(_webWin); RefreshList(true); }
+            IntPtr web = EdufineWin();
+            if (_active != IntPtr.Zero && NativeUi.IsWindow(_active))
+            {
+                _panel.DockTo(_active, makeRoom: true);
+                _panel.MakeRoomBeside(EdufineWins());
+            }
+            else if (web != IntPtr.Zero)
+            {
+                _webHiddenByUser = false;
+                _panel.DockToList(web);
+                _panel.MakeRoomBeside(EdufineWins());   // 같은 화면의 다른 에듀파인 창(PWA·크롬)도 함께
+                if (ListMode) RefreshList(true);
+            }
             else { _panel.ShowStandalone(); if (ListMode) RefreshList(true); }
+        }
+
+        /// <summary>보이는 에듀파인 크롬·PWA 창 모두</summary>
+        private List<IntPtr> EdufineWins() =>
+            _demo || _web == null || !_web.Enabled ? new List<IntPtr>() : _web.Windows();
+
+        /// <summary>에듀파인 크롬 창: 읽어 둔 목록 창 → 앞에 있는 창 → 처음 찾은 창 (없으면 Zero)</summary>
+        private IntPtr EdufineWin()
+        {
+            if (_demo || _web == null || !_web.Enabled) return IntPtr.Zero;
+            if (_webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin) && NativeUi.IsWindowVisible(_webWin)) return _webWin;
+            IntPtr fg = NativeUi.GetForegroundWindow();
+            if (_web.LooksLikeEdufine(fg)) return fg;
+            return _web.Windows().FirstOrDefault();
+        }
+
+        /// <summary>F8: 패널이 보이면 닫고(밀었던 창은 되돌림), 숨어 있으면 보인다.</summary>
+        private void TogglePanel()
+        {
+            bool show = !_panel.IsVisible;
+            Log.Info("panel.hotkey", show);
+            if (show) ShowPanelFromTray();
+            else HidePanelByUser();
+        }
+
+        private void HidePanelByUser()
+        {
+            if (_panel.DockedTo != IntPtr.Zero && _panel.DockedTo == _webWin) _webHiddenByUser = true;
+            _panel.HidePanel();
+        }
+
+        /// <summary>공문 창(과 그 창이 띄운 창)이나 에듀파인 크롬 창이 앞에 있을 때만 F8을 가져온다. 그 밖에서는 F8을 그 프로그램에 둔다.</summary>
+        private void UpdateHotkey(IntPtr fg)
+        {
+            bool on = fg != IntPtr.Zero && (_watcher.IsWxsWindow(fg) || (_web != null && _web.LooksLikeEdufine(fg)));
+            _panel.SetHotkey(on);
         }
 
         // ── 크롬 목록에서 배부 (주무관: 접수대기, 교감: 결재대기) ──────
@@ -595,6 +649,7 @@ namespace GongmunHelper.App
             // 공문 창이나 그 창이 띄운 창(과제카드·문서처리·PC저장·인증서)이 앞으로 오면 패널도 그 위로.
             // (사이에 크롬이 올라와 있으면 공문 창 옆의 패널이 크롬 밑에 가려진다)
             if (hwnd != IntPtr.Zero && NativeUi.IsOwnedBy(hwnd, _panel.DockedTo)) _panel.BringAboveCard();
+            UpdateHotkey(hwnd);
             if (_webTimer != null && WebFgActive()) RefreshList(false);
         }
 
@@ -642,10 +697,7 @@ namespace GongmunHelper.App
                     case "register:open": OpenRegister(); break;
                     case "staff:import": ImportRoster(); break;
                     case "attach:open": OpenAttachments(m); break;
-                    case "panel:hide":
-                        if (_panel.DockedTo != IntPtr.Zero && _panel.DockedTo == _webWin) _webHiddenByUser = true;
-                        _panel.HidePanel();
-                        break;
+                    case "panel:hide": HidePanelByUser(); break;
                     case "list:refresh": RefreshList(true); break;
                     case "list:open": OnListOpen(m); break;
                     case "list:assign": OnListAssign(m); break;
@@ -1700,6 +1752,7 @@ namespace GongmunHelper.App
             _openTimer?.Stop();
             _updTimer?.Stop();
             if (_fgHook != IntPtr.Zero) NativeUi.UnhookWinEvent(_fgHook);
+            try { _panel?.SetHotkey(false); } catch { }
             _tray?.Dispose();
             if (_panel != null) { _panel.AllowClose = true; _panel.Close(); }
         }

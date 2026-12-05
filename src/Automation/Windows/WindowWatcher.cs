@@ -106,6 +106,9 @@ namespace GongmunHelper.Automation.Windows
             _queue.Add(new KeyValuePair<uint, IntPtr>(ev, hwnd));
         }
 
+        /// <summary>WXSClient의 창인가 (공문 창과 그 창이 띄운 과제카드·문서처리 창 등)</summary>
+        public bool IsWxsWindow(IntPtr h) => h != IntPtr.Zero && IsWxsPid(Win32.ProcessIdOf(h));
+
         private bool IsWxsPid(uint pid)
         {
             lock (_pidIsWxs)

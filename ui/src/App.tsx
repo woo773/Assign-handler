@@ -330,7 +330,7 @@ export function App() {
           </button>
           <button role="tab" aria-selected={view === 'staff'} onClick={() => setView('staff')}>담당자</button>
           <button role="tab" aria-selected={view === 'settings'} onClick={() => setView('settings')}>설정</button>
-          <button class="icon" title="패널 숨기기 (Esc)" aria-label="패널 숨기기" onClick={() => send({ type: 'panel:hide' })}>✕</button>
+          <button class="icon" title="패널 숨기기 (Esc·F8)" aria-label="패널 숨기기" onClick={() => send({ type: 'panel:hide' })}>✕</button>
         </nav>
       </header>
 

@@ -63,6 +63,7 @@ namespace GongmunHelper.App
             {
                 _hwnd = new WindowInteropHelper(this).Handle;
                 NativeUi.RoundCorners(_hwnd);
+                HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
             };
             // 숨긴 상태에서 크기가 바뀌면 WebView2가 옛 크기로 남는 문제 → 보일 때·크기 바뀔 때 다시 배치
             IsVisibleChanged += (s, e) => { if (IsVisible) RefreshWebLayout(); };
@@ -88,6 +89,39 @@ namespace GongmunHelper.App
         }
 
         public IntPtr Handle => _hwnd != IntPtr.Zero ? _hwnd : (_hwnd = new WindowInteropHelper(this).EnsureHandle());
+
+        // ── 단축키 (F8: 패널 보기/닫기) ──
+        // 다른 프로그램(한글의 F8 등)을 막지 않도록, 공문 창·에듀파인 크롬 창이 앞에 있을 때만 등록한다 (HostController가 켜고 끔)
+        private const int HotkeyId = 0x6748;
+        private bool _hotkeyOn, _hotkeyWarned;
+
+        /// <summary>F8을 눌렀다 (UI 스레드)</summary>
+        public event Action HotkeyPressed;
+
+        public void SetHotkey(bool on)
+        {
+            if (on == _hotkeyOn || Handle == IntPtr.Zero) return;
+            if (on)
+            {
+                if (NativeUi.RegisterHotKey(Handle, HotkeyId, NativeUi.MOD_NOREPEAT, NativeUi.VK_F8)) _hotkeyOn = true;
+                else if (!_hotkeyWarned) { _hotkeyWarned = true; Log.Warn("panel.hotkey_taken"); }   // 다른 프로그램이 F8을 쓰는 중
+            }
+            else
+            {
+                NativeUi.UnregisterHotKey(Handle, HotkeyId);
+                _hotkeyOn = false;
+            }
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == NativeUi.WM_HOTKEY && wParam.ToInt32() == HotkeyId)
+            {
+                handled = true;
+                HotkeyPressed?.Invoke();
+            }
+            return IntPtr.Zero;
+        }
 
         public async Task InitAsync()
         {
@@ -206,6 +240,26 @@ namespace GongmunHelper.App
             Reposition();
         }
 
+        /// <summary>
+        /// 공문 창 옆에 패널을 보일 때 에듀파인 크롬 창도 패널 너비만큼 왼쪽으로 밀어 둔다 (붙지는 않음).
+        /// 패널을 닫으면 원래 크기로 되돌린다.
+        /// </summary>
+        public void MakeRoomBeside(IEnumerable<IntPtr> webs)
+        {
+            IntPtr dock = DockedTo;
+            if (dock == IntPtr.Zero || webs == null) return;
+            IntPtr mon = NativeUi.MonitorFromWindow(dock, NativeUi.MONITOR_DEFAULTTONEAREST);
+            foreach (var web in webs)
+            {
+                if (web == IntPtr.Zero || web == dock) continue;
+                if (NativeUi.MonitorFromWindow(web, NativeUi.MONITOR_DEFAULTTONEAREST) != mon) continue;   // 다른 화면의 창은 두기
+                if (_cardRoom?.Win == web || _listRoom?.Win == web || _extraRooms.Exists(r => r.Win == web)) continue;
+                Room made = null;
+                MakeRoom(web, ref made);
+                if (made != null) _extraRooms.Add(made);
+            }
+        }
+
         // ── 겹침 순서 지키기 ──
         // 인증서·과제카드·저장 창이 닫힐 때 Windows가 공문 창을 '활성화 알림 없이' 위로 올리는 경우가 있어
         // 패널이 (공문 창 옆을 덮고 있는) 크롬 밑에 남는다. 0.5초마다 '패널이 붙은 창보다 아래에 있으면' 그 창 바로 위로 옮긴다.
@@ -244,8 +298,10 @@ namespace GongmunHelper.App
         }
 
         // 자리를 만들려고 줄인 창과 원래 크기 (패널을 닫으면 되돌린다). 공문 창용과 목록(크롬)용을 따로 둔다
-        private sealed class Room { public IntPtr Win; public NativeUi.RECT Orig, Set; }
+        private sealed class Room { public IntPtr Win; public NativeUi.RECT Orig, Set; public bool Zoomed; }
         private Room _cardRoom, _listRoom;
+        /// <summary>패널 보기(F8·트레이)로 함께 민 에듀파인 창들</summary>
+        private readonly List<Room> _extraRooms = new List<Room>();
         private const double MinCardWidthDip = 900;
 
         /// <summary>창이 화면 오른쪽 끝까지 차 있으면 패널 너비만큼 왼쪽으로 줄인다 (창마다 한 번, 활성화 없이).</summary>
@@ -268,23 +324,72 @@ namespace GongmunHelper.App
             if (zoomed) NativeUi.ShowWindow(win, NativeUi.SW_SHOWNOACTIVATE);   // 최대화 풀기 (활성화하지 않음)
             if (!NativeUi.SetWindowPos(win, IntPtr.Zero, left, top, right - left, bottom - top,
                     NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER)) return;
-            var made = new Room { Win = win, Orig = zoomed ? work : r };
+            var made = new Room { Win = win, Orig = zoomed ? work : r, Zoomed = zoomed };
             NativeUi.GetWindowRect(win, out made.Set);
             room = made;
             Log.Info("panel.made_room", zoomed);
         }
 
         /// <summary>줄였던 창을 원래 크기로. 그사이 사람이 창 크기를 바꿨으면 건드리지 않는다.</summary>
+        /// <summary>
+        /// 다른 공문 창으로 옮겨 갈 때: 원래 크기로만 (최대화는 창을 활성화해 새 공문 창을 가리므로 하지 않는다).
+        /// </summary>
         private static void RestoreRoom(ref Room room)
         {
             var rm = room;
             room = null;
-            if (rm == null || !NativeUi.IsWindow(rm.Win) || NativeUi.IsIconic(rm.Win)) return;
-            if (!NativeUi.GetWindowRect(rm.Win, out var now)) return;
-            var set = rm.Set;
-            if (now.Left != set.Left || now.Top != set.Top || now.Right != set.Right || now.Bottom != set.Bottom) return;
+            if (!Untouched(rm)) return;
             var o = rm.Orig;
             NativeUi.SetWindowPos(rm.Win, IntPtr.Zero, o.Left, o.Top, o.Width, o.Height, NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER);
+        }
+
+        /// <summary>줄인 뒤 사람이 크기·위치를 바꾸지 않았는가 (바꿨으면 건드리지 않는다)</summary>
+        private static bool Untouched(Room rm)
+        {
+            if (rm == null || !NativeUi.IsWindow(rm.Win) || NativeUi.IsIconic(rm.Win) || NativeUi.IsZoomed(rm.Win)) return false;
+            if (!NativeUi.GetWindowRect(rm.Win, out var now)) return false;
+            var set = rm.Set;
+            return now.Left == set.Left && now.Top == set.Top && now.Right == set.Right && now.Bottom == set.Bottom;
+        }
+
+        /// <summary>
+        /// 패널을 닫을 때: 줄였던 창을 모두 원래대로. 최대화였던 창은 다시 최대화한다.
+        /// 최대화는 창을 활성화하므로 ① 앞에 있던 창을 마지막에 최대화하고 ② 끝나고 앞에 있던 창이 그대로 있으면 다시 앞으로 돌려놓고 확인한다.
+        /// </summary>
+        private void RestoreAllRooms()
+        {
+            // 아래에 있던 창부터: 함께 민 창 → 목록 창 → 공문 창
+            var rooms = new List<Room>(_extraRooms);
+            if (_listRoom != null) rooms.Add(_listRoom);
+            if (_cardRoom != null) rooms.Add(_cardRoom);
+            _extraRooms.Clear();
+            _listRoom = _cardRoom = null;
+
+            IntPtr fg = NativeUi.GetForegroundWindow();
+            IntPtr me = _hwnd;
+            bool fgIsMine = fg == IntPtr.Zero || fg == me || NativeUi.IsOwnedBy(fg, me);
+            var maximize = new List<Room>();
+            foreach (var rm in rooms)
+            {
+                if (!Untouched(rm)) continue;
+                if (rm.Zoomed) { maximize.Add(rm); continue; }
+                var o = rm.Orig;
+                NativeUi.SetWindowPos(rm.Win, IntPtr.Zero, o.Left, o.Top, o.Width, o.Height, NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER);
+            }
+            if (maximize.Count == 0) return;
+
+            // 앞에 있던 창(또는 그 창의 주인)을 마지막에 → 겹침 순서가 그대로
+            int front = fgIsMine ? -1 : maximize.FindIndex(r => NativeUi.IsOwnedBy(fg, r.Win));
+            if (front >= 0) { var f = maximize[front]; maximize.RemoveAt(front); maximize.Add(f); }
+            foreach (var rm in maximize) NativeUi.ShowWindow(rm.Win, NativeUi.SW_SHOWMAXIMIZED);
+            Log.Info("panel.restore_max", maximize.Count);
+
+            // 앞에 있던 창(과제카드 창 등)이 그대로 있으면 다시 앞으로 (직전 확인 + 직후 검증)
+            if (!fgIsMine && NativeUi.IsWindow(fg) && NativeUi.IsWindowVisible(fg) && NativeUi.GetForegroundWindow() != fg)
+            {
+                NativeUi.SetForegroundWindow(fg);
+                if (NativeUi.GetForegroundWindow() != fg) Log.Warn("panel.restore_fg_lost");
+            }
         }
 
         /// <summary>붙은 카드의 위치·크기에 맞춰 옮긴다. 카드가 최소화되면 숨긴다.</summary>
@@ -328,8 +433,7 @@ namespace GongmunHelper.App
         /// <summary>트레이에서 열 때: 카드와 상관없이 화면 가운데 보통 창으로 보이고 활성화한다.</summary>
         public void ShowStandalone()
         {
-            RestoreRoom(ref _cardRoom);
-            RestoreRoom(ref _listRoom);
+            RestoreAllRooms();
             DockedTo = IntPtr.Zero;
             SetStandaloneStyle();
             Width = 420; Height = 680;
@@ -342,8 +446,7 @@ namespace GongmunHelper.App
 
         public void HidePanel()
         {
-            RestoreRoom(ref _cardRoom);
-            RestoreRoom(ref _listRoom);
+            RestoreAllRooms();
             DockedTo = IntPtr.Zero;
             if (IsVisible) Hide();
         }

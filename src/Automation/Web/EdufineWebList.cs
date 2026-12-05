@@ -73,6 +73,21 @@ namespace GongmunHelper.Automation.Web
 
         public bool IsEdufineWindow(IntPtr h) => h != IntPtr.Zero && Windows().Contains(h);
 
+        /// <summary>이 창 하나만 보고 에듀파인 크롬 창인지 (창 전체를 훑지 않아 가볍다)</summary>
+        public bool LooksLikeEdufine(IntPtr h)
+        {
+            if (!Enabled || h == IntPtr.Zero || !Win32.IsWindowVisible(h)) return false;
+            if (Win32.ClassOf(h) != _r.WindowClass) return false;
+            if (!string.IsNullOrEmpty(_r.WindowTitleContains) &&
+                Win32.TextOf(h).IndexOf(_r.WindowTitleContains, StringComparison.Ordinal) < 0) return false;
+            try
+            {
+                using (var p = Process.GetProcessById((int)Win32.ProcessIdOf(h)))
+                    return _r.BrowserProcesses.Any(n => string.Equals(n, p.ProcessName, StringComparison.OrdinalIgnoreCase));
+            }
+            catch { return false; }
+        }
+
         /// <summary>목록 읽기. 창을 주면 그 창만, 아니면 그 목록 화면을 보여 주는 첫 창.</summary>
         public WebListResult Read(string pageKey, IntPtr only = default(IntPtr))
         {

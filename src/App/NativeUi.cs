@@ -27,6 +27,9 @@ namespace GongmunHelper.App
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
         /// <summary>최대화를 풀되 활성화하지 않음</summary>
         public const int SW_SHOWNOACTIVATE = 4;
+        /// <summary>최대화 (활성화됨 — 활성화 없이 최대화하는 방법이 없다)</summary>
+        public const int SW_SHOWMAXIMIZED = 3;
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -54,6 +57,12 @@ namespace GongmunHelper.App
             }
             return false;
         }
+        // 전역 단축키 (패널 보기/닫기)
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+        [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
+        public const int WM_HOTKEY = 0x0312;
+        public const uint MOD_NOREPEAT = 0x4000, VK_F8 = 0x77;
+
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
 
         public static RECT WorkAreaOf(IntPtr h)
