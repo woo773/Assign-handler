@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.03-3",
+  "version": "2026.12.05-1",
   "comment": "K-에듀파인 공문 창(WXSClient) 요소 ID. 코드에는 ID를 박지 않고 이 파일만 읽는다. 원격 업데이트 대상.",
   "process": "WXSClient",
   "ieServerClass": "Internet Explorer_Server",
@@ -15,6 +15,7 @@
       "comment": "문서관리카드. 결재대기는 urlContains, 접수대기(접수 전)는 receiptUrlContains. 접수대기 카드에는 processdoc·requestModifyLine이 없고 [접수] rcept가 있다",
       "urlContains": "retrieveDoccrdSanctn.do",
       "receiptUrlContains": "retrieveDoccrdRecptn.do",
+      "draftUrlContains": "retrieveDoccrdWritng.do",
       "elements": {
         "title": "Sj",
         "chooseTaskCard": "aChooseTkcrd",

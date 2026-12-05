@@ -1142,7 +1142,7 @@ namespace GongmunHelper.App
             RunSta("gh-tkcrd-read", () =>
             {
                 var wins = new WxsWindows(_sel);
-                var doc = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                var doc = wins.FindTaskCardOwner(card);
                 var screen = TaskCardScenario.FindDialog(_sel, wins, card);
                 if (screen != null && screen.TopHwnd != dlg) screen = null;
                 string title = doc?.Page.Text(dc.Id("title")) ?? "";
@@ -1194,7 +1194,7 @@ namespace GongmunHelper.App
                 var wins = new WxsWindows(_sel);
                 Waiter.Until(() =>
                 {
-                    var doc = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                    var doc = wins.FindTaskCardOwner(card);
                     if (doc == null) return true;
                     now = doc.Page.Text(dc.Id("taskCardInfo"));
                     return now != null && now != before;
@@ -1303,7 +1303,7 @@ namespace GongmunHelper.App
                 try
                 {
                     var wins = new WxsWindows(_sel);
-                    var doc = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
+                    var doc = wins.FindTaskCardOwner(card);
                     if (doc == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못해서 멈췄어요.");
                     var sc = new TaskCardScenario(_sel, wins, new AlertGuard(wins, _rules));
                     sc.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new

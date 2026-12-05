@@ -56,6 +56,18 @@ namespace GongmunHelper.Automation.Windows
             return null;
         }
 
+        /// <summary>과제카드용: 이 창이 문서관리카드(결재대기·접수대기) 또는 기안 문서관리카드면 그 화면, 아니면 null.</summary>
+        public WxsScreen FindTaskCardOwner(IntPtr top)
+        {
+            if (top == IntPtr.Zero || !Win32.IsWindow(top)) return null;
+            foreach (var srv in IeServers(top))
+            {
+                var page = IePage.FromServer(srv, _sel);
+                if (page != null && _sel.DocCard.MatchesTaskCardUrl(page.Url)) return new WxsScreen(top, page);
+            }
+            return null;
+        }
+
         /// <summary>열려 있는 문서관리카드 창(최상위 창, 문서) 목록.</summary>
         public List<WxsScreen> FindDocCards()
         {

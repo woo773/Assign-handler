@@ -248,7 +248,7 @@ namespace GongmunHelper.Automation.Scenarios
                 {
                     Code = "tkcrd.open_dialog",
                     Label = "과제카드 창 여는 중",
-                    Pre = () => _dc.MatchesUrl(docCard.Page.Url) && docCard.Page.Exists(_dc.Id("chooseTaskCard")),
+                    Pre = () => _dc.MatchesTaskCardUrl(docCard.Page.Url) && docCard.Page.Exists(_dc.Id("chooseTaskCard")),
                     PreFailMessage = "문서관리카드에서 과제카드 돋보기를 찾지 못했어요.",
                     SkipIf = () => (dlg = FindDialog(_sel, _wins, docCard.TopHwnd)) != null,
                     Act = () =>

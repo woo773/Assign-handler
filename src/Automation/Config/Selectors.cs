@@ -94,6 +94,8 @@ namespace GongmunHelper.Automation.Config
         [JsonProperty("urlContains")] public string UrlContains { get; set; }
         /// <summary>같은 화면의 다른 주소 (문서관리카드: 접수대기 공문). 없으면 빈칸.</summary>
         [JsonProperty("receiptUrlContains")] public string ReceiptUrlContains { get; set; }
+        /// <summary>문서관리카드 기안(내가 쓰는 공문). 과제카드 추천·편철에만 쓰고, 배부·결재선 지정 대상은 아니다 (MatchesUrl에 넣지 않음).</summary>
+        [JsonProperty("draftUrlContains")] public string DraftUrlContains { get; set; }
         [JsonProperty("windowTitle")] public string WindowTitle { get; set; }
         [JsonProperty("windowClass")] public string WindowClass { get; set; }
         [JsonProperty("elements")] public Dictionary<string, string> Elements { get; set; } = new Dictionary<string, string>();
@@ -123,6 +125,12 @@ namespace GongmunHelper.Automation.Config
 
         /// <summary>접수대기(접수 전) 문서관리카드 주소인가.</summary>
         public bool IsReceiptUrl(string url) => Has(url, ReceiptUrlContains);
+
+        /// <summary>기안 문서관리카드 주소인가.</summary>
+        public bool IsDraftUrl(string url) => Has(url, DraftUrlContains);
+
+        /// <summary>과제카드를 편철할 수 있는 문서관리카드 주소인가 (결재대기·접수대기·기안).</summary>
+        public bool MatchesTaskCardUrl(string url) => MatchesUrl(url) || IsDraftUrl(url);
 
         private static bool Has(string url, string part) =>
             !string.IsNullOrEmpty(part) && url != null && url.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0;
