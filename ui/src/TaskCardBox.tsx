@@ -7,7 +7,8 @@ export type TaskCardState =
   /** 본인 접수 '저장 후 편철': 과제카드 창을 띄우기 전에 💾 PC저장을 기다리는 중 */
   | { status: 'saving'; cardId: string; message?: string }
   | { status: 'reading'; cardId: string }
-  | { status: 'list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[] }
+  /** cached = 저장해 둔 목록으로 추천 (과제카드 창은 누를 때 연다) */
+  | { status: 'list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[]; cached?: string }
   | { status: 'running'; cardId: string; name: string; steps: StepInfo[] }
   | { status: 'done'; cardId: string; name: string; manual?: boolean }
   | { status: 'stopped'; cardId: string; message: string; canRetry: boolean }
@@ -32,6 +33,8 @@ export function TaskCardBox(props: {
   onApply: (card: TaskCard, words: string[], dept: string) => void;
   /** 저장 후 편철: [이번엔 저장 없음] */
   onSaveSkip: () => void;
+  /** 저장해 둔 목록 대신 과제카드 창을 열어 목록을 새로 읽기 */
+  onRefreshList: () => void;
   onRetry: () => void;
   onClose: () => void;
 }) {
@@ -50,7 +53,7 @@ export function TaskCardBox(props: {
         </div>
       )}
       {tk.status === 'reading' && <p class="muted">과제카드 창을 열고 목록을 읽고 있어요…</p>}
-      {tk.status === 'list' && <Pick tk={tk} records={props.records} onApply={props.onApply} />}
+      {tk.status === 'list' && <Pick tk={tk} records={props.records} onApply={props.onApply} onRefreshList={props.onRefreshList} />}
       {tk.status === 'running' && (
         <>
           <p class="muted small">과제카드 창을 닫거나 누르지 말고 잠시 기다려 주세요.</p>
@@ -87,6 +90,7 @@ function Pick(props: {
   tk: Extract<TaskCardState, { status: 'list' }>;
   records: TaskCardRecord[];
   onApply: (card: TaskCard, words: string[], dept: string) => void;
+  onRefreshList: () => void;
 }) {
   const { tk } = props;
   const rank = useMemo(() => rankTaskCards(tk.title, tk.origDept, tk.cards, props.records), [tk, props.records]);
@@ -107,6 +111,12 @@ function Pick(props: {
     <>
       {tk.title && <p class="tktitle" title={tk.title}>{tk.title}</p>}
       {tk.current.trim() && <p class="muted">지금 들어 있는 과제카드: {tk.current.trim()}</p>}
+      {tk.cached && (
+        <p class="muted small">
+          저장해 둔 과제카드 목록({shortDate(tk.cached)})으로 바로 추천했어요. 누르면 과제카드 창을 열어 골라 드려요.{' '}
+          <button class="link small" disabled={sent} onClick={props.onRefreshList}>목록 새로 읽기</button>
+        </p>
+      )}
       <p class={'conf conf-' + rank.confidence}><span class="dot" />{CONF_TEXT[rank.confidence]}</p>
       {rank.picks.length > 0 && (
         <ul class="tklist">
@@ -138,6 +148,11 @@ function Pick(props: {
       <p class="muted small">과제카드를 누르면 과제카드 창에서 그 카드를 골라 [확인]까지 바로 눌러요. 관리과제카드는 고르지 않아요.</p>
     </>
   );
+}
+
+function shortDate(iso: string): string {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '이전' : `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
 /** 마무리 상태 (공문 창마다) */

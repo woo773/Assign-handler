@@ -184,14 +184,26 @@ namespace GongmunHelper.App
         /// </summary>
         public void DockTo(IntPtr card, bool makeRoom = false)
         {
-            if (card != DockedTo) RestoreRoom();
+            if (card != DockedTo && (_cardRoom == null || _cardRoom.Win != card)) RestoreRoom(ref _cardRoom);
             DockedTo = card;
             SetDockedStyle();
             if (!IsVisible) Show();
-            if (makeRoom) MakeRoom(card);
+            if (makeRoom) MakeRoom(card, ref _cardRoom);
             Reposition();
             BringAboveCard();
             StartZWatch();
+        }
+
+        /// <summary>
+        /// 크롬(또는 에듀파인 PWA)의 결재대기·접수대기 목록 옆에 붙인다. 창이 화면 오른쪽 끝까지 차 있으면 패널 너비만큼 줄여
+        /// 메뉴·목록을 가리지 않게 한다. 공문 창으로 옮겨 가도 줄인 채로 두고, 패널을 닫으면 원래 크기로 되돌린다.
+        /// </summary>
+        public void DockToList(IntPtr web)
+        {
+            if (_listRoom != null && _listRoom.Win != web) RestoreRoom(ref _listRoom);
+            DockTo(web);
+            MakeRoom(web, ref _listRoom);
+            Reposition();
         }
 
         // ── 겹침 순서 지키기 ──
@@ -231,18 +243,18 @@ namespace GongmunHelper.App
             }
         }
 
-        // 자리를 만들려고 줄인 카드와 원래 크기 (패널을 닫으면 되돌린다)
-        private IntPtr _roomCard;
-        private NativeUi.RECT _roomOrig, _roomSet;
+        // 자리를 만들려고 줄인 창과 원래 크기 (패널을 닫으면 되돌린다). 공문 창용과 목록(크롬)용을 따로 둔다
+        private sealed class Room { public IntPtr Win; public NativeUi.RECT Orig, Set; }
+        private Room _cardRoom, _listRoom;
         private const double MinCardWidthDip = 900;
 
-        /// <summary>카드가 화면 오른쪽 끝까지 차 있으면 패널 너비만큼 왼쪽으로 줄인다 (카드마다 한 번, 활성화 없이).</summary>
-        private void MakeRoom(IntPtr card)
+        /// <summary>창이 화면 오른쪽 끝까지 차 있으면 패널 너비만큼 왼쪽으로 줄인다 (창마다 한 번, 활성화 없이).</summary>
+        private void MakeRoom(IntPtr win, ref Room room)
         {
-            if (card == _roomCard || !NativeUi.IsWindow(card) || NativeUi.IsIconic(card)) return;
-            bool zoomed = NativeUi.IsZoomed(card);
-            if (!NativeUi.GetWindowRect(card, out var r)) return;
-            var work = NativeUi.WorkAreaOf(card);
+            if ((room != null && room.Win == win) || !NativeUi.IsWindow(win) || NativeUi.IsIconic(win)) return;
+            bool zoomed = NativeUi.IsZoomed(win);
+            if (!NativeUi.GetWindowRect(win, out var r)) return;
+            var work = NativeUi.WorkAreaOf(win);
             double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
             int w = (int)Math.Round(DockWidthDip * scale);
             int right = work.Right - w;
@@ -253,25 +265,26 @@ namespace GongmunHelper.App
             if (right - left < minW) return;                        // 화면이 좁음 → 예전처럼 겹쳐서
             int top = zoomed ? work.Top : r.Top, bottom = zoomed ? work.Bottom : r.Bottom;
 
-            if (zoomed) NativeUi.ShowWindow(card, NativeUi.SW_SHOWNOACTIVATE);   // 최대화 풀기 (활성화하지 않음)
-            if (!NativeUi.SetWindowPos(card, IntPtr.Zero, left, top, right - left, bottom - top,
+            if (zoomed) NativeUi.ShowWindow(win, NativeUi.SW_SHOWNOACTIVATE);   // 최대화 풀기 (활성화하지 않음)
+            if (!NativeUi.SetWindowPos(win, IntPtr.Zero, left, top, right - left, bottom - top,
                     NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER)) return;
-            _roomCard = card;
-            _roomOrig = zoomed ? work : r;
-            NativeUi.GetWindowRect(card, out _roomSet);
+            var made = new Room { Win = win, Orig = zoomed ? work : r };
+            NativeUi.GetWindowRect(win, out made.Set);
+            room = made;
             Log.Info("panel.made_room", zoomed);
         }
 
-        /// <summary>줄였던 카드를 원래 크기로. 그사이 사람이 카드 크기를 바꿨으면 건드리지 않는다.</summary>
-        private void RestoreRoom()
+        /// <summary>줄였던 창을 원래 크기로. 그사이 사람이 창 크기를 바꿨으면 건드리지 않는다.</summary>
+        private static void RestoreRoom(ref Room room)
         {
-            IntPtr card = _roomCard;
-            _roomCard = IntPtr.Zero;
-            if (card == IntPtr.Zero || !NativeUi.IsWindow(card) || NativeUi.IsIconic(card)) return;
-            if (!NativeUi.GetWindowRect(card, out var now)) return;
-            if (now.Left != _roomSet.Left || now.Top != _roomSet.Top || now.Right != _roomSet.Right || now.Bottom != _roomSet.Bottom) return;
-            var o = _roomOrig;
-            NativeUi.SetWindowPos(card, IntPtr.Zero, o.Left, o.Top, o.Width, o.Height, NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER);
+            var rm = room;
+            room = null;
+            if (rm == null || !NativeUi.IsWindow(rm.Win) || NativeUi.IsIconic(rm.Win)) return;
+            if (!NativeUi.GetWindowRect(rm.Win, out var now)) return;
+            var set = rm.Set;
+            if (now.Left != set.Left || now.Top != set.Top || now.Right != set.Right || now.Bottom != set.Bottom) return;
+            var o = rm.Orig;
+            NativeUi.SetWindowPos(rm.Win, IntPtr.Zero, o.Left, o.Top, o.Width, o.Height, NativeUi.SWP_NOACTIVATE | NativeUi.SWP_NOZORDER);
         }
 
         /// <summary>붙은 카드의 위치·크기에 맞춰 옮긴다. 카드가 최소화되면 숨긴다.</summary>
@@ -315,7 +328,8 @@ namespace GongmunHelper.App
         /// <summary>트레이에서 열 때: 카드와 상관없이 화면 가운데 보통 창으로 보이고 활성화한다.</summary>
         public void ShowStandalone()
         {
-            RestoreRoom();
+            RestoreRoom(ref _cardRoom);
+            RestoreRoom(ref _listRoom);
             DockedTo = IntPtr.Zero;
             SetStandaloneStyle();
             Width = 420; Height = 680;
@@ -328,7 +342,8 @@ namespace GongmunHelper.App
 
         public void HidePanel()
         {
-            RestoreRoom();
+            RestoreRoom(ref _cardRoom);
+            RestoreRoom(ref _listRoom);
             DockedTo = IntPtr.Zero;
             if (IsVisible) Hide();
         }

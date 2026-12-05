@@ -3,11 +3,14 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { inHost, onHost, send } from './bridge.ts';
 import { headOf, needsUserId, recommend, staffKey, type Candidate, type Confidence } from './recommend.ts';
 import type {
-  AssignDone, AssignStopped, BodyState, DeptDict, DocInfo, DutyDict, HistoryRecord, ImportedStaff, ListPage, ListState, OrgKind, HostMessage, LinePerson, Role, Settings, Staff, StepInfo, UpdateState, WebRow,
+  AssignDone, AssignStopped, BodyState, DeptDict, DocInfo, DutyDict, HistoryRecord, ImportedStaff, ListPage, ListState, OrgKind, HostMessage, LinePerson, Role, Settings, Staff, StepInfo, TaskCardCache, UpdateState, WebRow,
 } from './types.ts';
 
+/** 본인 접수할 때: save = 💾 PC저장 뒤 과제카드, direct = 바로 과제카드 */
+type SelfMode = 'save' | 'direct';
+
 type UpdateInfo = { state: UpdateState; current: string; latest?: string | null; message?: string | null };
-import { suggestLine, titleOf } from './suggest.ts';
+import { infoFromRow, suggestLine, titleOf } from './suggest.ts';
 import { ReceiptList, type BatchItem } from './ReceiptList.tsx';
 import { StaffEditor } from './StaffEditor.tsx';
 import { recommendViewers } from './viewers.ts';
@@ -78,6 +81,8 @@ export function App() {
   listPageRef.current = listPage;
   /** 과제카드 편철 (공문 창마다 하나) */
   const [tk, setTk] = useState<TaskCardState | null>(null);
+  const tkRef = useRef<TaskCardState | null>(null);
+  tkRef.current = tk;
   const [tkRecords, setTkRecords] = useState<TaskCardRecord[]>([]);
   const [tkOn, setTkOn] = useState(false);
   /** 마지막으로 읽은 과제카드 목록 (사람이 직접 고른 카드를 알아보고 배우려고) */
@@ -116,18 +121,35 @@ export function App() {
   /**
    * 본인 접수 → 과제카드. 설정이 '저장 후 편철'이고 결재대기 공문이면 먼저 💾 PC저장을 열어 저장을 마칠(또는 건너뛸) 때까지 기다린다.
    */
-  const startSelf = (cardId: string, receipt: boolean) => {
+  const startSelf = (cardId: string, receipt: boolean, mode?: SelfMode) => {
     const st = settingsRef.current;
-    if (st.tkSave === 'save' && !receipt && (st.role === 'vp' || st.role === 'head')) {
+    if ((mode ?? st.tkSave) === 'save' && !receipt && (st.role === 'vp' || st.role === 'head')) {
       setTk({ status: 'saving', cardId });
       send({ type: 'doc:savepc', cardId });
     } else {
-      setTk({ status: 'reading', cardId });
-      send({ type: 'tkcrd:open', cardId });
+      showTaskCards(cardId, false);
     }
+  };
+  /** 저장해 둔 과제카드 목록 (창을 열지 않고 바로 추천) */
+  const tkCacheRef = useRef<TaskCardCache | null>(null);
+  /**
+   * 과제카드 추천 보여 주기: 저장해 둔 목록이 있으면 창을 열지 않고 바로, 없거나 refresh면 과제카드 창을 열어 목록을 읽는다.
+   */
+  const showTaskCards = (cardId: string, refresh: boolean) => {
+    const cache = tkCacheRef.current;
+    const doc = lastDoc.current && lastDoc.current.cardId === cardId ? lastDoc.current.info : null;
+    if (!refresh && cache && cache.cards.length > 0 && doc && doc.title.trim()) {
+      tkLast.current = { cardId, title: doc.title, origDept: doc.origDept, cards: cache.cards };
+      setTk({ status: 'list', cardId, title: doc.title, origDept: doc.origDept, current: '', cards: cache.cards, cached: cache.at });
+      return;
+    }
+    setTk({ status: 'reading', cardId });
+    send({ type: 'tkcrd:open', cardId });
   };
   /** 결재대기 목록에서 [본인 접수] → 그 공문이 열리면 바로 과제카드 추천 */
   const selfOpen = useRef<{ title: string; at: number } | null>(null);
+  /** 목록에서 연 공문 (암호 걸린 공문은 창에서 제목을 못 읽을 수 있어 목록의 제목을 쓴다) */
+  const listOpened = useRef<{ row: WebRow; page: ListPage; at: number } | null>(null);
   /** 인증서 암호 저장 상태 (암호 자체는 받지 않음) */
   const [cert, setCert] = useState<{ saved: boolean; paused: boolean; available: boolean }>({ saved: false, paused: false, available: false });
 
@@ -138,6 +160,7 @@ export function App() {
           setVersion(m.version); setDemo(m.demo); setStaff(m.staff); setHistory(m.history);
           setSettings({ ...DEFAULT_SETTINGS, ...m.settings }); setDict(m.dict); setDuty(m.duty ?? null);
           setTkRecords(m.taskCards ?? []); setTkOn(!!m.taskCardOn);
+          tkCacheRef.current = m.tkCache ?? null;
           setReady(true);
           if (!m.settings?.role) setView('setup');
           break;
@@ -150,6 +173,14 @@ export function App() {
         case 'list:opened': setPhase((p) => (p.kind === 'running' ? { ...p, cardId: m.cardId } : p)); break;
         case 'doc:reading': listFlow.current = false; setPhase({ kind: 'reading', cardId: m.cardId }); setView((v) => (v === 'setup' ? v : 'home')); break;
         case 'doc': {
+          // 창에서 제목을 못 읽었고, 방금 목록에서 연 공문이면 목록의 제목·보낸 곳으로 채운다
+          const lo = listOpened.current;
+          if (lo && Date.now() - lo.at < 120000) {
+            if (!m.info.title.trim()) {
+              const fb = infoFromRow(lo.row, lo.page);
+              m.info = { ...m.info, title: fb.title, origDept: m.info.origDept || fb.origDept, senderInst: m.info.senderInst || fb.senderInst };
+            } else listOpened.current = null;
+          }
           lastDoc.current = { cardId: m.cardId, info: m.info };
           setBody(null);
           setAttach({ cardId: m.cardId, status: 'ask', files: [] });
@@ -213,14 +244,15 @@ export function App() {
           break;
         case 'savepc:result':
           // 저장 후 편철: 저장 창이 닫혔거나(또는 건너뜀·실패) → 과제카드 창을 띄운다
-          setTk((t) => {
-            if (!t || t.status !== 'saving' || t.cardId !== m.cardId) return t;
-            if (m.state === 'waiting') return { ...t, message: m.message };
+          {
+            const t = tkRef.current;
+            if (!t || t.status !== 'saving' || t.cardId !== m.cardId) break;
+            if (m.state === 'waiting') { setTk({ ...t, message: m.message }); break; }
             if (m.state === 'failed') setError(m.message);
-            send({ type: 'tkcrd:open', cardId: m.cardId });
-            return { status: 'reading', cardId: m.cardId };
-          });
+            showTaskCards(m.cardId, false);
+          }
           break;
+        case 'tkcrd:cache': tkCacheRef.current = { at: m.at, cards: m.cards }; break;
         case 'cert:state': setCert({ saved: m.saved, paused: m.paused, available: m.available }); break;
         case 'finish:result':
           setFinish((f) => (f && f.cardId === m.cardId ? { ...f, status: 'result', result: { state: m.state, message: m.message } } : f));
@@ -333,6 +365,7 @@ export function App() {
               send({ type: 'finish:process', cardId: tk.cardId, kind: finish?.kind ?? null, basis: finish?.basis ?? [] });
             }}
             onSaveSkip={() => send({ type: 'doc:savepc:skip' })}
+            onRefreshList={() => showTaskCards(tk.cardId, true)}
             onApply={(card, words, dept) => {
               setTk({ status: 'running', cardId: tk.cardId, name: card.name, steps: [] });
               send({ type: 'tkcrd:apply', cardId: tk.cardId, id: card.id, name: card.name, record: { words, dept, cardId: card.id, name: card.name, at: '' } });
@@ -345,18 +378,18 @@ export function App() {
           />
         )}
         {view === 'home' && !tk && tkOn && activeCard(phase) && (
-          <TaskCardBar onOpen={() => { const id = activeCard(phase); if (id) { setTk({ status: 'reading', cardId: id }); send({ type: 'tkcrd:open', cardId: id }); } }} />
+          <TaskCardBar onOpen={() => { const id = activeCard(phase); if (id) showTaskCards(id, false); }} />
         )}
         {view === 'home' && (
           <Home
             phase={phase} staff={staff} history={history} settings={settings} dict={dict} duty={duty} body={body}
             attach={attach}
             goSettings={() => setView('settings')}
-            onSelf={(record) => {
+            onSelf={(record, mode) => {
               send({ type: 'history:add', record });
               // 본인 접수·직접 처리 → 바로 과제카드 창을 열어 추천 (접수 전 공문은 돋보기가 없어 빼기)
               const id = activeCard(phase);
-              if (tkOn && id && !tk) startSelf(id, !!(lastDoc.current?.cardId === id && lastDoc.current.info.receipt));
+              if (tkOn && id && !tk) startSelf(id, !!(lastDoc.current?.cardId === id && lastDoc.current.info.receipt), mode);
             }}
             onAttachOpen={(cardId, names) => { setAttach({ cardId, status: 'opening', files: [] }); send({ type: 'attach:open', cardId, names }); }}
             onAttachDecline={(cardId) => setAttach({ cardId, status: 'declined', files: [] })}
@@ -376,12 +409,13 @@ export function App() {
               setBatch({ total: items.length, done: 0, current: items[0].row.title, state: 'running', left: 0 });
               listAssign(items[0].row, items[0].people, items[0].record, items[0].summary);
             }}
-            onListOpen={(row) => send({ type: 'list:open', key: row.key })}
+            onListOpen={(row) => { listOpened.current = { row, page: listPage, at: Date.now() }; send({ type: 'list:open', key: row.key }); }}
             onListSelf={(row, record) => {
               send({ type: 'history:add', record });
               // 교감·부장 결재대기: 그 공문을 바로 열고, 열리면 과제카드를 추천한다
               if (listPage === 'sanctn' && tkOn) {
                 selfOpen.current = { title: row.title, at: Date.now() };
+                listOpened.current = { row, page: listPage, at: Date.now() };
                 send({ type: 'list:open', key: row.key });
               }
             }}
@@ -435,7 +469,7 @@ function Home(props: {
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
   onAssign: (cardId: string, people: LinePerson[], record: HistoryRecord, summary: string, viewers: string[]) => void;
-  onSelf: (record: HistoryRecord) => void;
+  onSelf: (record: HistoryRecord, mode?: SelfMode) => void;
   onRetry: () => void;
   goStaff: () => void;
   /** 담당자 탭을 열고 이 사람(staffKey)의 사용자ID 칸을 보여 줌 */
@@ -529,12 +563,14 @@ function Recommend(props: {
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
   onAssign: (cardId: string, people: LinePerson[], record: HistoryRecord, summary: string, viewers: string[]) => void;
-  onSelf: (record: HistoryRecord) => void;
+  onSelf: (record: HistoryRecord, mode?: SelfMode) => void;
   goStaff: () => void;
   fixId: (key: string) => void;
   goSettings: () => void;
 }) {
   const { info, staff, history, settings, duty } = props;
+  /** 교감·부장 결재대기 공문: 본인 접수 대신 '저장 후 편철'·'바로 편철' 버튼 */
+  const canFile = (settings.role === 'vp' || settings.role === 'head') && !info.receipt;
 
   const attach = props.attach && props.attach.cardId === props.cardId ? props.attach : null;
   const likely = useMemo(() => likelyListAttachments(info.attachments), [info]);
@@ -603,10 +639,19 @@ function Recommend(props: {
   };
 
   /** 배부하지 않고 내가 처리 (교감: 직접 처리·공람, 주무관: 게시·종결, 부장: 내 업무) */
-  const keepSelf = (key: string, label: string) => {
-    props.onSelf(record(key, key === SELF ? !suggestSelf : defaultKey !== key));
+  const keepSelf = (key: string, label: string, mode?: SelfMode) => {
+    props.onSelf(record(key, key === SELF ? !suggestSelf : defaultKey !== key), mode);
     setSelfDone(label);
   };
+  /** 저장 후 편철 · 바로 편철 (본인 접수로 기억하고 과제카드로) */
+  const fileButtons = (key: string, primary: boolean) => (
+    <>
+      <button class={primary ? 'primary' : 'secondary'} disabled={!!selfDone} onClick={() => keepSelf(key, '본인 접수로', 'save')}
+        title="💾 PC저장 창을 열고, 저장을 마치면 과제카드를 추천해요">저장 후 편철</button>
+      <button class="secondary" disabled={!!selfDone} onClick={() => keepSelf(key, '본인 접수로', 'direct')}
+        title="바로 과제카드를 추천해요">바로 편철</button>
+    </>
+  );
 
   // 키보드: Enter 지정, 1~3 후보 선택
   useEffect(() => {
@@ -656,7 +701,7 @@ function Recommend(props: {
           <p class="small">{selfDesc}</p>
           {selfReasons.length > 0 && <Chips reasons={selfReasons} />}
           <div class="row">
-            <button class="secondary" onClick={() => keepSelf(SELF, '본인 접수로')}>{selfLabel} (배부 안 함)</button>
+            {canFile ? fileButtons(SELF, false) : <button class="secondary" onClick={() => keepSelf(SELF, '본인 접수로')}>{selfLabel} (배부 안 함)</button>}
             <span class="muted small">배부하려면 아래에서 담당자를 고르세요.</span>
           </div>
         </div>
@@ -764,16 +809,19 @@ function Recommend(props: {
             </div>
           )}
           {handlerIsMe ? (
-            <button class="primary" disabled={!!selfDone} onClick={() => keepSelf(meKey, '본인 접수로')}>본인 접수할게요 (배부 안 함)</button>
+            canFile ? <div class="row">{fileButtons(meKey, true)}</div>
+              : <button class="primary" disabled={!!selfDone} onClick={() => keepSelf(meKey, '본인 접수로')}>본인 접수할게요 (배부 안 함)</button>
           ) : (
             <div class="row">
               <button class="primary" disabled={!canAssign} onClick={assign}>
                 {bodyReading ? '본문 확인 중…' : <>지정하기 <kbd>Enter</kbd></>}
               </button>
-              <button class="secondary" disabled={!!selfDone} onClick={() => keepSelf(SELF, '본인 접수로')}
-                title="배부하지 않고 내가 처리해요. 공문 창에서 직접 마무리해 주세요.">
-                {role === 'clerk' ? '본인 접수 (게시·종결)' : '본인 접수'}
-              </button>
+              {canFile ? fileButtons(SELF, false) : (
+                <button class="secondary" disabled={!!selfDone} onClick={() => keepSelf(SELF, '본인 접수로')}
+                  title="배부하지 않고 내가 처리해요. 공문 창에서 직접 마무리해 주세요.">
+                  {role === 'clerk' ? '본인 접수 (게시·종결)' : '본인 접수'}
+                </button>
+              )}
             </div>
           )}
         </>

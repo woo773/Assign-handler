@@ -155,6 +155,9 @@ export interface WebRow {
 export type ListState = 'reading' | 'ok' | 'noBrowser' | 'notOnPage' | 'none';
 
 /** 과제카드선택 창의 단위과제카드 한 줄 */
+/** 저장해 둔 과제카드 목록 (창을 열지 않고 바로 추천) */
+export interface TaskCardCache { at: string; cards: TaskCard[] }
+
 export interface TaskCard {
   id: string;
   /** '[단위과제명] 과제카드명' */
@@ -174,7 +177,7 @@ export interface TaskCardRecord {
 
 /** 본체 → UI */
 export type HostMessage =
-  | { type: 'init'; version: string; demo: boolean; staff: Staff[]; history: HistoryRecord[]; settings: Settings; dict: DeptDict | null; duty: DutyDict | null; taskCards?: TaskCardRecord[]; taskCardOn?: boolean }
+  | { type: 'init'; version: string; demo: boolean; staff: Staff[]; history: HistoryRecord[]; settings: Settings; dict: DeptDict | null; duty: DutyDict | null; taskCards?: TaskCardRecord[]; taskCardOn?: boolean; tkCache?: TaskCardCache | null }
   /** 과제카드 창이 떠서 목록을 읽는 중 / 다 읽음 / 못 읽음 / 사람이 닫음 / 사람이 직접 골라 문서관리카드 칸이 바뀜 */
   | { type: 'tkcrd:reading'; cardId: string }
   | { type: 'tkcrd:list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[] }
@@ -210,6 +213,8 @@ export type HostMessage =
   | { type: 'cert:state'; saved: boolean; paused: boolean; available: boolean }
   /** PC저장: waiting = 저장 창이 떠서 사람이 저장하는 중, done = 저장 창이 모두 닫힘, skipped = 기다리지 않고 넘어감 */
   | { type: 'savepc:result'; cardId: string; state: 'waiting' | 'done' | 'skipped' | 'failed'; message: string }
+  /** 과제카드 창에서 목록을 새로 읽어 저장함 */
+  | { type: 'tkcrd:cache'; at: string; cards: TaskCard[] }
   | { type: 'error'; message: string };
 
 /** UI → 본체 */

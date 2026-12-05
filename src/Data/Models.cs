@@ -84,6 +84,20 @@ namespace GongmunHelper.Data
         [JsonProperty("at")] public string At { get; set; } = "";
     }
 
+    /// <summary>과제카드 창에서 마지막으로 읽은 과제카드 목록 (다음 공문부터 창을 열지 않고 바로 추천하려고)</summary>
+    public sealed class TaskCardList
+    {
+        [JsonProperty("at")] public string At { get; set; } = "";
+        [JsonProperty("cards")] public List<SavedTaskCard> Cards { get; set; } = new List<SavedTaskCard>();
+    }
+
+    public sealed class SavedTaskCard
+    {
+        [JsonProperty("id")] public string Id { get; set; } = "";
+        [JsonProperty("name")] public string Name { get; set; } = "";
+        [JsonProperty("period")] public string Period { get; set; } = "";
+    }
+
     public static class History
     {
         /// <summary>문서등록대장 1년치(학교당 약 6천~7천 건)를 넉넉히 담을 만큼.</summary>

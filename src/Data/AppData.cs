@@ -213,6 +213,30 @@ namespace GongmunHelper.Data
             }
         }
 
+        /// <summary>저장해 둔 과제카드 목록 (없으면 null)</summary>
+        public TaskCardList LoadTaskCardList()
+        {
+            lock (_gate)
+            {
+                var l = _store.Load<TaskCardList>("tkcards", () => null);
+                return l != null && l.Cards != null && l.Cards.Count > 0 ? l : null;
+            }
+        }
+
+        /// <summary>과제카드 창에서 읽은 목록을 저장 (빈 목록은 저장하지 않음)</summary>
+        public TaskCardList SaveTaskCardList(IEnumerable<SavedTaskCard> cards)
+        {
+            var list = (cards ?? Enumerable.Empty<SavedTaskCard>())
+                .Where(c => c != null && !string.IsNullOrWhiteSpace(c.Id) && !string.IsNullOrWhiteSpace(c.Name))
+                .Take(3000)
+                .Select(c => new SavedTaskCard { Id = c.Id.Trim(), Name = c.Name.Length > 200 ? c.Name.Substring(0, 200) : c.Name, Period = c.Period ?? "" })
+                .ToList();
+            if (list.Count == 0) return null;
+            var l = new TaskCardList { At = DateTime.UtcNow.ToString("o"), Cards = list };
+            lock (_gate) _store.Save("tkcards", l);
+            return l;
+        }
+
         public void ClearHistory()
         {
             lock (_gate)

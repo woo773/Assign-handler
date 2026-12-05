@@ -289,7 +289,7 @@ namespace GongmunHelper.App
         private void ShowPanelFromTray()
         {
             if (_active != IntPtr.Zero && NativeUi.IsWindow(_active)) _panel.DockTo(_active, makeRoom: true);
-            else if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin)) { _webHiddenByUser = false; _panel.DockTo(_webWin); RefreshList(true); }
+            else if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin)) { _webHiddenByUser = false; _panel.DockToList(_webWin); RefreshList(true); }
             else { _panel.ShowStandalone(); if (ListMode) RefreshList(true); }
         }
 
@@ -345,7 +345,7 @@ namespace GongmunHelper.App
                         _panel.Post(new { type = "list", page = pageKey, state = "ok", rows = res.Rows.Select(RowDto).ToList() });
                     bool cardOpen = _active != IntPtr.Zero && NativeUi.IsWindow(_active);
                     if (!cardOpen && !_running && !_webHiddenByUser && (changed || force || _panel.DockedTo != _webWin))
-                        _panel.DockTo(_webWin);
+                        _panel.DockToList(_webWin);
                 }));
             });
         }
@@ -572,7 +572,7 @@ namespace GongmunHelper.App
             // 주무관·교감: [접수]·[결재올림] 뒤 공문 창을 닫으면 크롬 목록 옆으로 돌아가 목록을 새로 읽는다
             if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin) && !_webHiddenByUser)
             {
-                _panel.DockTo(_webWin);
+                _panel.DockToList(_webWin);
                 RefreshList(true);
                 return;
             }
@@ -682,7 +682,7 @@ namespace GongmunHelper.App
         private void OnUiReady()
         {
             _panel.ClearPending();
-            _panel.Post(new { type = "init", version = Version, demo = _demo, staff = _data.Staff, history = _data.History, settings = _data.Settings, dict = _deptDict, duty = _dutyDict, taskCards = _data.TaskCards, taskCardOn = _demo || _sel.TaskCard != null });
+            _panel.Post(new { type = "init", version = Version, demo = _demo, staff = _data.Staff, history = _data.History, settings = _data.Settings, dict = _deptDict, duty = _dutyDict, taskCards = _data.TaskCards, taskCardOn = _demo || _sel.TaskCard != null, tkCache = _demo ? null : _data.LoadTaskCardList() });
             PostCertState();
             if (_tkList != null) _panel.Post(_tkList);
             if (_updState != null) _panel.Post(_updState);
@@ -909,7 +909,7 @@ namespace GongmunHelper.App
             if (_active != IntPtr.Zero && NativeUi.IsWindow(_active)) { _panel.Reposition(); return; }
             _active = IntPtr.Zero;
             // 목록에서 배부하던 중이면(접수 뒤 공문 창이 닫힘) 크롬 목록 옆으로 — 일괄 배부 중 패널이 튀지 않게, 포커스도 빼앗지 않음
-            if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin)) { _panel.DockTo(_webWin); return; }
+            if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin)) { _panel.DockToList(_webWin); return; }
             _panel.ShowStandalone();
         }
 
@@ -933,6 +933,8 @@ namespace GongmunHelper.App
         private void OnCertDialog(IntPtr dlg, IntPtr owner)
         {
             if (_demo || _sel.CertLogin == null) return;
+            // 암호를 (자동이든 직접이든) 넣어 창이 닫히면 공문을 다시 읽는다 — 잠긴 동안 읽은 정보에는 제목이 없다
+            WatchCertClosed(dlg, owner);
             string pw = _data.CertPasswordForUse();
             if (pw == null) { Log.Info("cert.not_set"); return; }
             if (_finishRunning) { Log.Info("cert.skip_finishing"); return; }
@@ -963,6 +965,35 @@ namespace GongmunHelper.App
                         _tray.Balloon(r.UserMessage);
                     }
                 }));
+            });
+        }
+
+        /// <summary>
+        /// 인증서 창이 닫히면(최대 10분) 그 주인 공문 창이 다 읽히고 제목이 보일 때까지 기다린 뒤 공문 정보를 다시 읽어 패널로 보낸다.
+        /// 목록에서 [본인 접수]로 연 공문이면 이 다시 읽은 정보(제목)로 과제카드 추천이 이어진다.
+        /// </summary>
+        private void WatchCertClosed(IntPtr dlg, IntPtr owner)
+        {
+            if (owner == IntPtr.Zero) return;
+            RunSta("gh-cert-after", () =>
+            {
+                Waiter.Until(() => !NativeUi.IsWindow(dlg) || !NativeUi.IsWindowVisible(dlg), 10 * 60 * 1000, 300);
+                if (!NativeUi.IsWindow(owner)) return;
+                var wins = new WxsWindows(_sel);
+                var dc = _sel.DocCard;
+                WxsScreen card = null;
+                bool ready = Waiter.Until(() =>
+                {
+                    if (!NativeUi.IsWindow(owner)) return true;
+                    card = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == owner);
+                    return card != null && card.Page.IsComplete && !string.IsNullOrWhiteSpace(card.Page.Text(dc.Id("title")));
+                }, 30000, 250);
+                if (!ready || card == null || !NativeUi.IsWindow(owner)) { Log.Warn("cert.reread_timeout"); return; }
+                bool mine = false;
+                _ui.Invoke(new Action(() => mine = _active == owner && !_running));
+                if (!mine) return;
+                Log.Info("cert.reread");
+                OnCardOpened(card, 0);
             });
         }
 
@@ -1082,6 +1113,13 @@ namespace GongmunHelper.App
                         cards = rows.Select(r => new { id = r.Id, name = r.Name, period = r.Period }).ToList(),
                     };
                     _panel.Post(_tkList);
+                    // 다음 공문부터는 창을 열지 않고 이 목록으로 바로 추천한다
+                    try
+                    {
+                        var saved = _data.SaveTaskCardList(rows.Select(r => new SavedTaskCard { Id = r.Id, Name = r.Name, Period = r.Period }));
+                        if (saved != null) _panel.Post(new { type = "tkcrd:cache", at = saved.At, cards = saved.Cards });
+                    }
+                    catch (Exception) { Log.Warn("tkcrd.cache_save_failed"); }
                 }));
             });
         }

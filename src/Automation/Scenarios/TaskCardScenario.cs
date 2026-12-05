@@ -222,6 +222,7 @@ namespace GongmunHelper.Automation.Scenarios
             string core = TaskCardScript.Compact(TaskCardScript.CoreName(cardName));
             TaskCardItem target = null;
             string evalKey = null;
+            string openToken = null;
 
             Action<string> tick = ctx =>
             {
@@ -252,11 +253,16 @@ namespace GongmunHelper.Automation.Scenarios
                     SkipIf = () => (dlg = FindDialog(_sel, _wins, docCard.TopHwnd)) != null,
                     Act = () =>
                     {
-                        before = docCard.Page.Text(_dc.Id("taskCardInfo"));
-                        docCard.Page.PostClick(_dc.Id("chooseTaskCard"));
+                        if (before == null) before = docCard.Page.Text(_dc.Id("taskCardInfo"));
+                        openToken = docCard.Page.PostClick(_dc.Id("chooseTaskCard"));
                     },
                     Verify = () => (dlg = FindDialog(_sel, _wins, docCard.TopHwnd)) != null && dlg.Page.IsComplete,
-                    TimeoutMs = t.OpenDialogMs,
+                    // 저장해 둔 목록으로 추천한 뒤 누르면 여기서 처음 창을 연다. 느린 PC에서는 몇 초 뒤에 뜨므로
+                    // 클릭 스크립트가 끝났고 창이 하나도 없을 때만, 6초 간격으로 다시 누른다 (창이 두 개 뜨지 않게)
+                    RetryAfterMs = 6000,
+                    MaxRetries = 3,
+                    RetryIf = () => openToken != null && docCard.Page.PostResult(openToken) != null && FindDialog(_sel, _wins, docCard.TopHwnd) == null,
+                    TimeoutMs = Math.Max(t.OpenDialogMs, t.OpenLineDialogMs / 2),
                     VerifyFailMessage = "과제카드 창이 열리지 않았어요.",
                     AlertContext = "taskCardOpen",
                 },
@@ -284,7 +290,7 @@ namespace GongmunHelper.Automation.Scenarios
                         target = same[0];
                         return true;
                     },
-                    TimeoutMs = t.OpenDialogMs,
+                    TimeoutMs = Math.Max(t.OpenDialogMs * 2, 20000),   // 느린 PC: 창 안 목록이 늦게 채워진다
                     VerifyFailMessage = "과제카드 목록을 읽지 못했어요.",
                     AlertContext = "taskCardRead",
                 },
