@@ -1147,7 +1147,7 @@ namespace GongmunHelper.App
                 if (screen != null && screen.TopHwnd != dlg) screen = null;
                 string title = doc?.Page.Text(dc.Id("title")) ?? "";
                 string dept = doc?.Page.Text(dc.Id("origDraftDept")) ?? "";
-                string before = doc?.Page.Text(dc.Id("taskCardInfo")) ?? "";
+                string before = (doc == null ? null : doc.Page.Text(dc.TaskCardInfoId(doc.Page.Url))) ?? "";
                 var rows = screen == null ? null : TaskCardScenario.ReadCards(_sel, screen, _sel.Timeouts.OpenDialogMs * 2, _sel.Timeouts.PollMs);
                 Log.Info("tkcrd.read", rows?.Count ?? -1);
                 _ui.BeginInvoke(new Action(() =>
@@ -1191,16 +1191,18 @@ namespace GongmunHelper.App
             RunSta("gh-tkcrd-after", () =>
             {
                 string now = null;
+                bool draft = false;
                 var wins = new WxsWindows(_sel);
                 Waiter.Until(() =>
                 {
                     var doc = wins.FindTaskCardOwner(card);
                     if (doc == null) return true;
-                    now = doc.Page.Text(dc.Id("taskCardInfo"));
+                    draft = dc.IsDraftUrl(doc.Page.Url);
+                    now = doc.Page.Text(dc.TaskCardInfoId(doc.Page.Url));
                     return now != null && now != before;
                 }, 2000, 150);
                 if (string.IsNullOrWhiteSpace(now) || now == before) return;
-                _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "tkcrd:picked", cardId, text = now })));
+                _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "tkcrd:picked", cardId, text = now, draft })));
             });
         }
 
@@ -1321,7 +1323,7 @@ namespace GongmunHelper.App
                             _panel.Post(new { type = "tkcrd:history", records = _data.TaskCards });
                         }
                         catch (Exception) { Log.Warn("tkcrd.history_save_failed"); }
-                        _panel.Post(new { type = "tkcrd:done", cardId, name, ms = r.ElapsedMs });
+                        _panel.Post(new { type = "tkcrd:done", cardId, name, ms = r.ElapsedMs, draft = r.Draft });
                     }));
                 }
                 catch (StopException ex)

@@ -138,6 +138,8 @@ namespace GongmunHelper.Automation.Scenarios
         public bool Applied;
         public string ShownText = "";
         public long ElapsedMs;
+        /// <summary>기안 문서관리카드였음 (편철·문서처리 같은 마무리 없음)</summary>
+        public bool Draft;
     }
 
     /// <summary>
@@ -223,6 +225,9 @@ namespace GongmunHelper.Automation.Scenarios
             TaskCardItem target = null;
             string evalKey = null;
             string openToken = null;
+            // 기안 창은 고른 카드가 다른 표(taskCardInfoDraft)에 들어가고, 편철이 아니라 과제카드를 넣기만 한다
+            bool draft = _dc.IsDraftUrl(docCard.Page.Url);
+            string infoId = _dc.TaskCardInfoId(docCard.Page.Url);
 
             Action<string> tick = ctx =>
             {
@@ -253,7 +258,7 @@ namespace GongmunHelper.Automation.Scenarios
                     SkipIf = () => (dlg = FindDialog(_sel, _wins, docCard.TopHwnd)) != null,
                     Act = () =>
                     {
-                        if (before == null) before = docCard.Page.Text(_dc.Id("taskCardInfo"));
+                        if (before == null) before = docCard.Page.Text(infoId);
                         openToken = docCard.Page.PostClick(_dc.Id("chooseTaskCard"));
                     },
                     Verify = () => (dlg = FindDialog(_sel, _wins, docCard.TopHwnd)) != null && dlg.Page.IsComplete,
@@ -273,7 +278,7 @@ namespace GongmunHelper.Automation.Scenarios
                     Act = () =>
                     {
                         dialogExpected = true;
-                        if (before == null) before = docCard.Page.Text(_dc.Id("taskCardInfo"));
+                        if (before == null) before = docCard.Page.Text(infoId);
                     },
                     Verify = () =>
                     {
@@ -326,7 +331,7 @@ namespace GongmunHelper.Automation.Scenarios
                 new Step
                 {
                     Code = "tkcrd.confirm",
-                    Label = "과제카드 편철",
+                    Label = draft ? "과제카드 넣기" : "과제카드 편철",
                     Act = () =>
                     {
                         dialogExpected = false;
@@ -335,7 +340,7 @@ namespace GongmunHelper.Automation.Scenarios
                     Verify = () =>
                     {
                         if (dlg.IsAlive) return false;
-                        string now = docCard.Page.Text(_dc.Id("taskCardInfo")) ?? "";
+                        string now = docCard.Page.Text(infoId) ?? "";
                         return core.Length > 0 && TaskCardScript.Compact(now).Contains(core);
                     },
                     TimeoutMs = t.CloseDialogMs,
@@ -352,8 +357,9 @@ namespace GongmunHelper.Automation.Scenarios
             return new TaskCardResult
             {
                 Applied = true,
-                ShownText = docCard.Page.Text(_dc.Id("taskCardInfo")) ?? "",
+                ShownText = docCard.Page.Text(infoId) ?? "",
                 ElapsedMs = sw.ElapsedMilliseconds,
+                Draft = draft,
             };
         }
     }

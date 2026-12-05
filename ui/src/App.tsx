@@ -223,8 +223,8 @@ export function App() {
           const card = cardFromShown(m.text, last.cards);
           if (!card) break;
           send({ type: 'tkcrd:learn', record: { words: titleWords(last.title), dept: last.origDept, cardId: card.id, name: card.name, at: '' } });
-          setTk({ status: 'done', cardId: m.cardId, name: card.name, manual: true });
-          readFinish(m.cardId);
+          setTk({ status: 'done', cardId: m.cardId, name: card.name, manual: true, draft: !!m.draft });
+          if (!m.draft) readFinish(m.cardId);   // 기안은 과제카드만 넣고 끝 (문서처리 없음)
           break;
         }
         case 'tkcrd:step':
@@ -236,7 +236,10 @@ export function App() {
             return { ...t, steps };
           });
           break;
-        case 'tkcrd:done': setTk({ status: 'done', cardId: m.cardId, name: m.name }); readFinish(m.cardId); break;
+        case 'tkcrd:done':
+          setTk({ status: 'done', cardId: m.cardId, name: m.name, draft: !!m.draft });
+          if (!m.draft) readFinish(m.cardId);   // 기안은 과제카드만 넣고 끝 (문서처리 없음)
+          break;
         case 'finish:info':
           setFinish((f) => (f && f.cardId === m.cardId
             ? { cardId: m.cardId, status: 'ready', kind: m.kind, basis: m.basis ?? [], reason: m.reason ?? '', canProcess: !!m.canProcess, problem: m.problem ?? null }

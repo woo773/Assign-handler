@@ -10,7 +10,8 @@ export type TaskCardState =
   /** cached = 저장해 둔 목록으로 추천 (과제카드 창은 누를 때 연다) */
   | { status: 'list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[]; cached?: string }
   | { status: 'running'; cardId: string; name: string; steps: StepInfo[] }
-  | { status: 'done'; cardId: string; name: string; manual?: boolean }
+  /** draft = 기안 문서관리카드 (편철·문서처리 같은 마무리 없이 과제카드만 넣음) */
+  | { status: 'done'; cardId: string; name: string; manual?: boolean; draft?: boolean }
   | { status: 'stopped'; cardId: string; message: string; canRetry: boolean }
   | { status: 'failed'; cardId: string; message: string };
 
@@ -70,10 +71,10 @@ export function TaskCardBox(props: {
       )}
       {tk.status === 'done' && (
         <p class="ok">
-          ✓ 「{splitName(tk.name).card}」{tk.manual ? ' 과제카드를 직접 고르셨네요. 다음에 비슷한 공문이 오면 먼저 추천할게요.' : '에 편철했어요.'}
+          ✓ 「{splitName(tk.name).card}」{tk.manual ? ' 과제카드를 직접 고르셨네요. 다음에 비슷한 공문이 오면 먼저 추천할게요.' : tk.draft ? ' 과제카드를 넣었어요.' : '에 편철했어요.'}
         </p>
       )}
-      {tk.status === 'done' && props.finish && props.finish.cardId === tk.cardId && (
+      {tk.status === 'done' && !tk.draft && props.finish && props.finish.cardId === tk.cardId && (
         <FinishBox f={props.finish} onRead={props.onFinishRead} onProcess={props.onFinishProcess} />
       )}
       {(tk.status === 'stopped' || tk.status === 'failed') && (

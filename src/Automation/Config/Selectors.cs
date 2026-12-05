@@ -132,6 +132,10 @@ namespace GongmunHelper.Automation.Config
         /// <summary>과제카드를 편철할 수 있는 문서관리카드 주소인가 (결재대기·접수대기·기안).</summary>
         public bool MatchesTaskCardUrl(string url) => MatchesUrl(url) || IsDraftUrl(url);
 
+        /// <summary>문서관리카드에서 과제카드가 보이는 칸: 기안은 taskCardInfoDraft, 그 밖은 taskCardInfo.</summary>
+        public string TaskCardInfoId(string url) =>
+            IsDraftUrl(url) && Elements.ContainsKey("taskCardInfoDraft") ? Id("taskCardInfoDraft") : Id("taskCardInfo");
+
         private static bool Has(string url, string part) =>
             !string.IsNullOrEmpty(part) && url != null && url.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0;
 

@@ -183,9 +183,9 @@ export type HostMessage =
   | { type: 'tkcrd:list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[] }
   | { type: 'tkcrd:failed'; cardId: string; message: string }
   | { type: 'tkcrd:closed'; cardId: string }
-  | { type: 'tkcrd:picked'; cardId: string; text: string }
+  | { type: 'tkcrd:picked'; cardId: string; text: string; draft?: boolean }
   | { type: 'tkcrd:step'; cardId: string; step: StepInfo }
-  | { type: 'tkcrd:done'; cardId: string; name: string; ms: number }
+  | { type: 'tkcrd:done'; cardId: string; name: string; ms: number; draft?: boolean }
   | { type: 'tkcrd:stopped'; cardId: string; message: string }
   | { type: 'tkcrd:history'; records: TaskCardRecord[] }
   /** 마무리: 대국민공개여부 읽음 / [문서처리] 뒤 화면 (window = 문서처리 창이 뜸, alert = 알림창, closed = 공문 창 닫힘) */

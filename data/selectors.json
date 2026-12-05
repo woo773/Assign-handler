@@ -39,6 +39,7 @@
         "attachments": "HSFileBox",
         "editor": "editor1",
         "taskCardInfo": "referTaskTableView",
+        "taskCardInfoDraft": "referTaskTable",
         "receipt": "rcept",
         "disclosureRow": "publication1_view",
         "disclosureRowEdit": "publication1",
