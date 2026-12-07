@@ -996,7 +996,8 @@ namespace GongmunHelper.App
             RunSta("gh-cert", () =>
             {
                 var wins = new WxsWindows(_sel);
-                bool ownerIsCard = owner != IntPtr.Zero && wins.FindPage(owner, _sel.DocCard) != null;
+                // 주인 창: 결재대기·접수대기 문서관리카드, 또는 기안한문서·접수한문서에서 연 문서관리카드 조회 창 (2026-12-07 사용자 지시)
+                bool ownerIsCard = owner != IntPtr.Zero && (wins.FindPage(owner, _sel.DocCard) != null || IsInquireCard(wins, owner));
                 bool processOpen = _sel.DocProcess != null && wins.FindDialog(_sel.DocProcess) != null;
                 Log.Info("cert.owner", ownerIsCard, processOpen);
                 if (!ownerIsCard || processOpen)
@@ -1021,6 +1022,17 @@ namespace GongmunHelper.App
                     }
                 }));
             });
+        }
+
+        /// <summary>이 창이 문서관리카드 조회 창(기안한문서·접수한문서에서 연 공문)인가</summary>
+        private bool IsInquireCard(WxsWindows wins, IntPtr top)
+        {
+            foreach (var srv in wins.IeServers(top))
+            {
+                var page = Automation.Dom.IePage.FromServer(srv, _sel);
+                if (page != null && _sel.DocCard.IsInquireUrl(page.Url)) return true;
+            }
+            return false;
         }
 
         /// <summary>
