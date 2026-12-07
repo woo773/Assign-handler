@@ -224,6 +224,13 @@ namespace GongmunHelper.Automation.Config
         /// <summary>[결재경로]를 눌렀는데 창이 안 뜨면 이만큼 지난 뒤 다시 누른다 (앞선 클릭이 끝났고 창이 하나도 없을 때만)</summary>
         [JsonProperty("lineClickRetryMs")] public int LineClickRetryMs { get; set; } = 6000;
         [JsonProperty("lineClickMaxRetries")] public int LineClickMaxRetries { get; set; } = 6;
+        /// <summary>느린 PC: 결재경로설정 [확인]을 누르기 전, 창이 조용해질 때까지(역할·버튼이 그대로) 기다리는 최대 시간</summary>
+        [JsonProperty("lineSettleMs")] public int LineSettleMs { get; set; } = 15000;
+        /// <summary>결재경로설정 [확인] 뒤 창이 닫히고 문서관리카드에 반영될 때까지의 전체 시간</summary>
+        [JsonProperty("lineConfirmMs")] public int LineConfirmMs { get; set; } = 60000;
+        /// <summary>[확인] 클릭 스크립트가 끝났는데 창이 그대로면 이만큼 지난 뒤 다시 누른다</summary>
+        [JsonProperty("lineConfirmRetryMs")] public int LineConfirmRetryMs { get; set; } = 4000;
+        [JsonProperty("lineConfirmMaxRetries")] public int LineConfirmMaxRetries { get; set; } = 4;
     }
 
     public sealed class ConfigException : Exception

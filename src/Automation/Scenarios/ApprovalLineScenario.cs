@@ -354,27 +354,51 @@ namespace GongmunHelper.Automation.Scenarios
             // 8. [확인] → 창 닫힘 + 문서관리카드 반영
             if (!plan.StopBeforeConfirm)
             {
+                // 느린 PC: 역할을 바꾼 직후 바로 누르면 [확인]이 먹히지 않을 때가 있다 (화면이 역할 변경을 처리하는 중).
+                // 창이 다 읽혔고, [확인]이 보이고, 결재선·역할이 0.4초 동안 그대로일 때 누른다.
+                string lastSnap = null;
+                var quiet = Stopwatch.StartNew();
+                Func<bool> settled = () =>
+                {
+                    if (!dlg.Page.IsComplete || !IePage.IsVisible(dlg.Page.El(_rc.Id("verify")))) { lastSnap = null; return false; }
+                    var ids = ChargeIdsInLine(dlg);
+                    string snap = string.Join("|", ids.Select(x => x + "=" + Trim(dlg.Page.Text(x))));
+                    if (roleTargets != null && !roleTargets.All(kv => Trim(dlg.Page.Text(kv.Key)) == kv.Value)) { lastSnap = null; return false; }
+                    if (snap != lastSnap) { lastSnap = snap; quiet.Restart(); return false; }
+                    return quiet.ElapsedMilliseconds >= 400;
+                };
+                string confirmToken = null;
+                bool closedSeen = false;
                 steps.Add(new Step
                 {
                     Code = "line.confirm",
                     Label = "결재경로 확정",
-                    Pre = () => dlg.Page.Exists(_rc.Id("verify")),
-                    PreFailMessage = "결재경로설정 창의 [확인] 버튼을 찾지 못했어요.",
+                    Pre = settled,
+                    PreWaitMs = Math.Max(t.LineSettleMs, 1000),
+                    PreFailMessage = "결재경로설정 창이 준비되지 않아 [확인]을 누르지 않았어요. 결재선을 확인하고 [확인]을 직접 눌러 주세요.",
                     Act = () =>
                     {
                         dialogExpected = false;
-                        dlg.Page.PostClick(_rc.Id("verify"));
+                        if (confirmToken != null && !dlg.IsAlive) return;   // 다시 누르기 직전에 창이 닫힘 → 누르지 않음
+                        confirmToken = dlg.Page.PostClick(_rc.Id("verify"));
                     },
                     Verify = () =>
                     {
                         if (dlg.IsAlive) return false;
+                        if (!closedSeen) { closedSeen = true; Log.Info("line.confirm_closed"); }
                         var now = reader.ApprLineRows(docCard.Page);
                         if (linesBefore != null && now.SequenceEqual(linesBefore)) return false;
                         string all = string.Join(" ", now);
                         return plan.People.All(pp => pp.Name == null || all.IndexOf(pp.Name, StringComparison.Ordinal) >= 0);
                     },
-                    TimeoutMs = t.CloseDialogMs,
-                    VerifyFailMessage = "결재선이 문서관리카드에 반영되었는지 확인하지 못했어요. 화면을 직접 확인해 주세요.",
+                    TimeoutMs = Math.Max(t.LineConfirmMs, t.CloseDialogMs),
+                    // 클릭 스크립트가 끝났는데(=[확인] 처리가 돌고 있지 않음) 창이 그대로일 때만 다시 누른다.
+                    // 처리 중이면 스크립트가 끝나지 않으므로 겹쳐 누르지 않는다.
+                    RetryAfterMs = t.LineConfirmRetryMs,
+                    MaxRetries = t.LineConfirmMaxRetries,
+                    RetryIf = () => confirmToken != null && dlg.IsAlive && dlg.Page.PostResult(confirmToken) != null
+                                    && dlg.Page.IsComplete && IePage.IsVisible(dlg.Page.El(_rc.Id("verify"))),
+                    VerifyFailMessage = "결재경로설정 [확인]이 끝나지 않았어요. 창이 열려 있으면 [확인]을 직접 눌러 주시고, 닫혔으면 문서관리카드의 결재선을 확인해 주세요.",
                     AlertContext = "confirm",
                 });
             }

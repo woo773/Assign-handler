@@ -8,7 +8,7 @@
 ;  - 시험·진단 도구(gh-diag, 오토핫키 점검 스크립트)는 넣지 않는다
 
 #ifndef AppVersion
-  #define AppVersion "0.4.11"
+  #define AppVersion "0.4.12"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\src\App\bin\Release\net48"
