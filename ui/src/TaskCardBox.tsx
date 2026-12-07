@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'preact/hooks';
-import { rankTaskCards, splitName, type CardConfidence } from './taskcard.ts';
+import { rankTaskCards, rankTaskCardsMulti, splitName, type CardConfidence } from './taskcard.ts';
 import type { StepInfo, TaskCard, TaskCardRecord } from './types.ts';
 
 /** 과제카드 편철 상태 (공문 창마다) */
@@ -8,10 +8,11 @@ export type TaskCardState =
   | { status: 'saving'; cardId: string; message?: string }
   | { status: 'reading'; cardId: string }
   /** cached = 저장해 둔 목록으로 추천 (과제카드 창은 누를 때 연다) */
-  | { status: 'list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[]; cached?: string }
+  /** titles = 일괄과제결재: 함께 편철할 공문 제목들 (있으면 여러 제목을 합쳐 추천) */
+  | { status: 'list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[]; cached?: string; titles?: string[] }
   | { status: 'running'; cardId: string; name: string; steps: StepInfo[] }
   /** draft = 기안 문서관리카드 (편철·문서처리 같은 마무리 없이 과제카드만 넣음) */
-  | { status: 'done'; cardId: string; name: string; manual?: boolean; draft?: boolean }
+  | { status: 'done'; cardId: string; name: string; manual?: boolean; draft?: boolean; batch?: boolean }
   | { status: 'stopped'; cardId: string; message: string; canRetry: boolean }
   | { status: 'failed'; cardId: string; message: string };
 
@@ -31,7 +32,8 @@ export function TaskCardBox(props: {
   finish: FinishState | null;
   onFinishRead: () => void;
   onFinishProcess: () => void;
-  onApply: (card: TaskCard, words: string[], dept: string) => void;
+  /** wordsEach = 공문마다 편철 기록에 남길 제목 낱말 (보통 한 건, 일괄과제결재면 여러 건) */
+  onApply: (card: TaskCard, wordsEach: string[][], dept: string) => void;
   /** 저장 후 편철: [이번엔 저장 없음] */
   onSaveSkip: () => void;
   /** 저장해 둔 목록 대신 과제카드 창을 열어 목록을 새로 읽기 */
@@ -71,10 +73,12 @@ export function TaskCardBox(props: {
       )}
       {tk.status === 'done' && (
         <p class="ok">
-          ✓ 「{splitName(tk.name).card}」{tk.manual ? ' 과제카드를 직접 고르셨네요. 다음에 비슷한 공문이 오면 먼저 추천할게요.' : tk.draft ? ' 과제카드를 넣었어요.' : '에 편철했어요.'}
+          ✓ 「{splitName(tk.name).card}」{tk.manual ? ' 과제카드를 직접 고르셨네요. 다음에 비슷한 공문이 오면 먼저 추천할게요.'
+            : tk.batch ? ' 과제카드를 일괄과제결재 창에 넣었어요. 창에서 내용을 확인하고 [결재]는 직접 눌러 주세요.'
+            : tk.draft ? ' 과제카드를 넣었어요.' : '에 편철했어요.'}
         </p>
       )}
-      {tk.status === 'done' && !tk.draft && props.finish && props.finish.cardId === tk.cardId && (
+      {tk.status === 'done' && !tk.draft && !tk.batch && props.finish && props.finish.cardId === tk.cardId && (
         <FinishBox f={props.finish} onRead={props.onFinishRead} onProcess={props.onFinishProcess} />
       )}
       {(tk.status === 'stopped' || tk.status === 'failed') && (
@@ -90,11 +94,15 @@ export function TaskCardBox(props: {
 function Pick(props: {
   tk: Extract<TaskCardState, { status: 'list' }>;
   records: TaskCardRecord[];
-  onApply: (card: TaskCard, words: string[], dept: string) => void;
+  onApply: (card: TaskCard, wordsEach: string[][], dept: string) => void;
   onRefreshList: () => void;
 }) {
   const { tk } = props;
-  const rank = useMemo(() => rankTaskCards(tk.title, tk.origDept, tk.cards, props.records), [tk, props.records]);
+  const batch = !!tk.titles;
+  const rank = useMemo(
+    () => batch ? rankTaskCardsMulti(tk.titles ?? [], tk.cards, props.records) : { ...rankTaskCards(tk.title, tk.origDept, tk.cards, props.records), wordsEach: null, common: [] as string[] },
+    [tk, props.records],
+  );
   const others = useMemo(
     () => [...tk.cards].sort((a, b) => a.name.localeCompare(b.name, 'ko')),
     [tk.cards],
@@ -105,12 +113,21 @@ function Pick(props: {
     const card = tk.cards.find((c) => c.id === id);
     if (!card || sent) return;
     setSent(true);
-    props.onApply(card, rank.words, tk.origDept);
+    props.onApply(card, rank.wordsEach ?? [rank.words], tk.origDept);
   };
+  const titles = tk.titles ?? [];
 
   return (
     <>
-      {tk.title && <p class="tktitle" title={tk.title}>{tk.title}</p>}
+      {!batch && tk.title && <p class="tktitle" title={tk.title}>{tk.title}</p>}
+      {batch && (titles.length > 0 ? (
+        <details class="tkbatch">
+          <summary>일괄과제결재 · 고른 공문 <b>{titles.length}건</b>을 함께 보고 추천했어요{rank.common.length > 0 && <> (공통: {rank.common.slice(0, 3).join('·')})</>}</summary>
+          <ul>{titles.map((t) => <li key={t} title={t}>{t}</li>)}</ul>
+        </details>
+      ) : (
+        <p class="muted small">일괄과제결재 창에서 고른 공문 제목을 읽지 못했어요. 아래 목록에서 골라 주세요.</p>
+      ))}
       {tk.current.trim() && <p class="muted">지금 들어 있는 과제카드: {tk.current.trim()}</p>}
       {tk.cached && (
         <p class="muted small">

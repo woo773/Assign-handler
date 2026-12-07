@@ -74,6 +74,8 @@ namespace GongmunHelper.App
         // 과제카드 편철 (UI 스레드에서만 읽고 쓴다)
         /// <summary>지금 열려 있는 과제카드 창과 그 주인 공문 창</summary>
         private IntPtr _tkDlg, _tkCard;
+        /// <summary>지금 과제카드 창의 주인이 문서관리카드가 아닌 창(결재대기 [일괄과제결재])인가</summary>
+        private bool _tkBatch;
         /// <summary>과제카드 창이 열릴 때 문서관리카드 과제카드 칸 글자 (사람이 직접 고른 것을 알아보려고)</summary>
         private string _tkBefore;
         private bool _tkRunning;
@@ -1133,6 +1135,7 @@ namespace GongmunHelper.App
             if (card == IntPtr.Zero) return;
             _tkDlg = dlg;
             _tkCard = card;
+            _tkBatch = false;
             _tkList = null;
             string cardId = CardId(card);
             _panel.Post(new { type = "tkcrd:reading", cardId });
@@ -1149,12 +1152,23 @@ namespace GongmunHelper.App
                 string title = doc?.Page.Text(dc.Id("title")) ?? "";
                 string dept = doc?.Page.Text(dc.Id("origDraftDept")) ?? "";
                 string before = (doc == null ? null : doc.Page.Text(dc.TaskCardInfoId(doc.Page.Url))) ?? "";
+                // 주인 창이 문서관리카드가 아님 = 결재대기 [일괄과제결재] 등 여러 공문을 한꺼번에 편철하는 창.
+                // 그 창에 보이는 글자 줄을 읽어 UI가 고른 공문 제목을 찾는다 (메모리로만 넘김)
+                bool batch = doc == null && owner != IntPtr.Zero && card == owner;
+                List<string> lines = null;
+                if (batch)
+                {
+                    try { lines = TaskCardScenario.ReadOwnerLines(_sel, wins, card); }
+                    catch (Exception) { lines = null; }
+                    Log.Info("tkcrd.batch_lines", lines?.Count ?? -1);
+                }
                 var rows = screen == null ? null : TaskCardScenario.ReadCards(_sel, screen, _sel.Timeouts.OpenDialogMs * 2, _sel.Timeouts.PollMs);
                 Log.Info("tkcrd.read", rows?.Count ?? -1);
                 _ui.BeginInvoke(new Action(() =>
                 {
                     if (_tkDlg != dlg) return;
                     _tkBefore = before;
+                    _tkBatch = batch;
                     if (rows == null)
                     {
                         _panel.Post(new { type = "tkcrd:failed", cardId, message = "과제카드 목록을 읽지 못했어요. 과제카드 창에서 직접 골라 주세요." });
@@ -1164,6 +1178,7 @@ namespace GongmunHelper.App
                     {
                         type = "tkcrd:list", cardId, title, origDept = dept, current = before,
                         cards = rows.Select(r => new { id = r.Id, name = r.Name, period = r.Period }).ToList(),
+                        batch, lines = batch ? (lines ?? new List<string>()) : null,
                     };
                     _panel.Post(_tkList);
                     // 다음 공문부터는 창을 열지 않고 이 목록으로 바로 추천한다
@@ -1182,11 +1197,14 @@ namespace GongmunHelper.App
             if (h != _tkDlg) return;
             IntPtr card = _tkCard;
             string before = _tkBefore ?? "";
+            bool wasBatch = _tkBatch;
+            _tkBatch = false;
             _tkDlg = IntPtr.Zero;
             _tkList = null;
             if (_tkRunning || h == _tkSelfClosed) return;   // 편철 시나리오가 닫은 창
             string cardId = CardId(card);
             _panel.Post(new { type = "tkcrd:closed", cardId });
+            if (wasBatch) return;   // 일괄과제결재 창은 구조를 몰라 사람이 고른 카드를 읽지 않는다
             // 사람이 직접 골라 [확인]했으면 그 카드를 배운다 (문서관리카드의 과제카드 칸이 바뀌었는지)
             var dc = _sel.DocCard;
             RunSta("gh-tkcrd-after", () =>
@@ -1298,33 +1316,40 @@ namespace GongmunHelper.App
                 _panel.Post(new { type = "tkcrd:stopped", cardId, message = "공문 창이 바뀌었어요. 공문을 다시 열어 주세요." });
                 return;
             }
+            bool batch = _tkBatch && card == _tkCard;
+            var records = (m["records"] as JArray)?.ToObject<List<TaskCardRecord>>();
             _tkRunning = true;
             _tkSelfClosed = _tkDlg;
-            Log.Info("tkcrd.apply_start");
+            Log.Info("tkcrd.apply_start", batch ? "batch" : "");
             RunSta("gh-tkcrd", () =>
             {
                 try
                 {
                     var wins = new WxsWindows(_sel);
-                    var doc = wins.FindTaskCardOwner(card);
-                    if (doc == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못해서 멈췄어요.");
+                    var doc = batch ? null : wins.FindTaskCardOwner(card);
+                    if (doc == null && !batch) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못해서 멈췄어요.");
                     var sc = new TaskCardScenario(_sel, wins, new AlertGuard(wins, _rules));
                     sc.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new
                     {
                         type = "tkcrd:step", cardId,
                         step = new { index = e.Index, total = e.Total, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() },
                     })));
-                    var r = sc.Run(doc, id, name);
+                    var r = batch ? sc.RunBatch(card, id, name) : sc.Run(doc, id, name);
                     _ui.BeginInvoke(new Action(() =>
                     {
                         _tkRunning = false;
                         try
                         {
-                            if (record != null) { record.CardId = id; record.Name = name; _data.AddTaskCard(record); }
+                            // 일괄과제결재: 함께 넣은 공문마다 기록 (다음에 비슷한 공문이 하나만 와도 추천되게)
+                            var learn = records != null && records.Count > 0 ? records : (record != null ? new List<TaskCardRecord> { record } : new List<TaskCardRecord>());
+                            foreach (var rec in learn.Where(x => x != null && x.Words != null && x.Words.Count > 0).Take(50))
+                            {
+                                rec.CardId = id; rec.Name = name; _data.AddTaskCard(rec);
+                            }
                             _panel.Post(new { type = "tkcrd:history", records = _data.TaskCards });
                         }
                         catch (Exception) { Log.Warn("tkcrd.history_save_failed"); }
-                        _panel.Post(new { type = "tkcrd:done", cardId, name, ms = r.ElapsedMs, draft = r.Draft });
+                        _panel.Post(new { type = "tkcrd:done", cardId, name, ms = r.ElapsedMs, draft = r.Draft, batch = r.Batch });
                     }));
                 }
                 catch (StopException ex)

@@ -114,8 +114,24 @@ function matchedWords(words: string[], cardText: string): string[] {
  * 확신(strong): 1순위가 2순위보다 뚜렷이 높고 근거가 충분할 때.
  */
 export function rankTaskCards(title: string, dept: string, cards: TaskCard[], history: TaskCardRecord[]): CardRanking {
+  const s = scoreCards(title, dept, cards, history);
+  const picks: CardPick[] = [];
+  cards.forEach((card, i) => { if (s.score[i] > 0.05) picks.push({ card, score: s.score[i], reasons: s.reasons[i] }); });
+  picks.sort((a, b) => b.score - a.score || a.card.name.localeCompare(b.card.name, 'ko'));
+  const top = picks.slice(0, 5);
+
+  let confidence: CardConfidence = 'unsure';
+  if (top.length) {
+    const second = top[1]?.score ?? 0;
+    confidence = s.solid[cards.indexOf(top[0].card)] && top[0].score >= second * 1.4 ? 'strong' : 'several';
+  }
+  return { picks: top, confidence, words: s.words };
+}
+
+/** 카드마다 점수·근거·확실한 근거가 있는가 (제목 하나 기준) */
+function scoreCards(title: string, dept: string, cards: TaskCard[], history: TaskCardRecord[]) {
   const words = titleWords(title);
-  if (!cards.length) return { picks: [], confidence: 'unsure', words };
+  if (!cards.length) return { words, score: [] as number[], reasons: [] as string[][], solid: [] as boolean[] };
 
   // ① 이름 겹침 (IDF 가중)
   const tg = grams(matchText(title));
@@ -157,28 +173,131 @@ export function rankTaskCards(title: string, dept: string, cards: TaskCard[], hi
     hist.set(card.id, v);
   }
 
-  const picks: CardPick[] = [];
+  const titleTokens = tokenize(matchText(title));
+  const score: number[] = [];
+  const reasons: string[][] = [];
+  const solid: boolean[] = [];
   cards.forEach((card, i) => {
     const name = maxName > 0 ? nameScore[i] / maxName : 0;
     const h = hist.get(card.id);
-    const score = name + (h ? Math.min(h.vote, 3) * 0.8 : 0);
-    if (score <= 0.05) return;
-    const reasons: string[] = [];
-    if (h) reasons.push(`지난번 비슷한 공문 ${h.n}건`);
-    const mw = matchedWords(tokenize(matchText(title)), compact(card.name));
-    if (mw.length) reasons.push('제목: ' + mw.slice(0, 3).join('·'));
-    picks.push({ card, score, reasons });
+    score.push(name + (h ? Math.min(h.vote, 3) * 0.8 : 0));
+    solid.push(!!h || nameScore[i] >= 1.2);
+    const rs: string[] = [];
+    if (h) rs.push(`지난번 비슷한 공문 ${h.n}건`);
+    if (score[i] > 0.05) {
+      const mw = matchedWords(titleTokens, compact(card.name));
+      if (mw.length) rs.push('제목: ' + mw.slice(0, 3).join('·'));
+    }
+    reasons.push(rs);
+  });
+  return { words, score, reasons, solid };
+}
+
+/** 여러 공문을 한꺼번에 편철할 때의 추천 */
+export interface MultiRanking extends CardRanking {
+  /** 공문마다 편철 기록에 남길 제목 낱말 */
+  wordsEach: string[][];
+  /** 여러 공문에 함께 들어 있는 말 */
+  common: string[];
+}
+
+/**
+ * 일괄과제결재: 고른 공문 여러 건에 맞는 과제카드 하나를 추천한다.
+ *   ① 공문마다 따로 점수를 매겨 그 공문의 1등 점수로 나눈다 (공문마다 한 표씩 같은 무게).
+ *   ② 여러 공문에 함께 나오는 말(절반 이상)만 모은 '공통 제목'도 한 표 (더 무겁게).
+ *   한 표의 평균이 높고, 많은 공문과 맞는 카드가 앞선다.
+ * 제목이 하나뿐이면 rankTaskCards와 같다.
+ */
+export function rankTaskCardsMulti(titles: string[], cards: TaskCard[], history: TaskCardRecord[]): MultiRanking {
+  const list = [...new Set(titles.map((t) => (t || '').trim()).filter(Boolean))];
+  const wordsEach = list.map(titleWords);
+  if (list.length <= 1) {
+    const r = rankTaskCards(list[0] ?? '', '', cards, history);
+    return { ...r, wordsEach, common: [] };
+  }
+  // 함께 나오는 말: 절반 이상(2건 이상)의 공문 제목에 들어 있는 낱말
+  const need = Math.max(2, Math.ceil(list.length / 2));
+  const freq = new Map<string, number>();
+  for (const ws of wordsEach) for (const w of new Set(ws)) freq.set(w, (freq.get(w) ?? 0) + 1);
+  const common = [...freq].filter(([, n]) => n >= need).sort((a, b) => b[1] - a[1]).map(([w]) => w);
+  if (!cards.length) return { picks: [], confidence: 'unsure', words: common, wordsEach, common };
+
+  const votes: { s: ReturnType<typeof scoreCards>; weight: number }[] = list.map((t) => ({ s: scoreCards(t, '', cards, history), weight: 1 }));
+  if (common.length) votes.push({ s: scoreCards(common.join(' '), '', cards, history), weight: 1.5 });
+  const totalWeight = votes.reduce((a, v) => a + v.weight, 0);
+
+  const agg = cards.map(() => 0);
+  const support = cards.map(() => 0);   // 이 카드가 (거의) 1등인 공문 수
+  const solid = cards.map(() => false);
+  const reasons = cards.map(() => new Set<string>());
+  votes.forEach((v, k) => {
+    const max = Math.max(0, ...v.s.score);
+    if (max <= 0.05) return;
+    cards.forEach((_, i) => {
+      const n = v.s.score[i] / max;
+      agg[i] += (n * v.weight) / totalWeight;
+      if (k < list.length && n >= 0.7) support[i]++;
+      if (n >= 0.7 && v.s.solid[i]) solid[i] = true;
+      for (const r of v.s.reasons[i]) if (!r.startsWith('제목:') || k === list.length) reasons[i].add(r);
+    });
+  });
+
+  const picks: CardPick[] = [];
+  cards.forEach((card, i) => {
+    if (agg[i] <= 0.05) return;
+    const rs: string[] = [];
+    if (support[i] > 0) rs.push(`고른 공문 ${list.length}건 중 ${support[i]}건과 맞음`);
+    // 공통 말과 겹치는 낱말 (없으면 첫 공문의 근거)
+    const mw = matchedWords(common, compact(card.name));
+    if (mw.length) rs.push('공통: ' + mw.slice(0, 3).join('·'));
+    for (const r of reasons[i]) if (r.startsWith('지난번')) { rs.push(r); break; }
+    picks.push({ card, score: agg[i] + support[i] * 0.05, reasons: rs });
   });
   picks.sort((a, b) => b.score - a.score || a.card.name.localeCompare(b.card.name, 'ko'));
   const top = picks.slice(0, 5);
 
   let confidence: CardConfidence = 'unsure';
   if (top.length) {
+    const i0 = cards.indexOf(top[0].card);
     const second = top[1]?.score ?? 0;
-    const solid = hist.has(top[0].card.id) || nameScore[cards.indexOf(top[0].card)] >= 1.2;
-    confidence = solid && top[0].score >= second * 1.4 ? 'strong' : 'several';
+    confidence = solid[i0] && support[i0] >= need && top[0].score >= second * 1.3 ? 'strong' : 'several';
   }
-  return { picks: top, confidence, words };
+  return { picks: top, confidence, words: common, wordsEach, common };
+}
+
+/**
+ * 일괄과제결재 창에서 읽은 글자 줄 → 고른 공문 제목들.
+ * 결재대기 목록(크롬)을 읽어 둔 게 있으면 그 제목·문서번호가 창에 보이는 공문만 (가장 정확).
+ * 목록이 없거나 하나도 안 맞으면 제목처럼 보이는 줄을 쓴다.
+ */
+export function batchTitles(lines: string[], rows: { title: string; docNo: string }[]): string[] {
+  const ls = lines.map((l) => (l || '').trim()).filter(Boolean);
+  const lc = ls.map((l) => compact(l.replace(/(\.\.\.|…)\s*$/, '')));
+  const all = lc.join('\n');
+  const found: string[] = [];
+  for (const r of rows) {
+    const t = compact(r.title);
+    if (t.length < 4) continue;
+    const no = compact(r.docNo);
+    const hit = all.includes(t)
+      || (no.length >= 5 && lc.some((l) => l === no || l.endsWith(no)))
+      // 창에서 제목이 잘려 보일 때 (앞부분 12글자 이상 같음)
+      || lc.some((l) => l.length >= 12 && t.startsWith(l));
+    if (hit && !found.includes(r.title)) found.push(r.title);
+  }
+  if (found.length) return found;
+  return ls.filter(looksLikeTitle).slice(0, 30);
+}
+
+/** 화면 이름표·안내문·날짜·이름이 아니라 공문 제목처럼 보이는 줄 */
+function looksLikeTitle(l: string): boolean {
+  if (l.length < 10 || l.length > 200) return false;
+  const hangul = (l.match(/[가-힣]/g) || []).length;
+  if (hangul < 5) return false;
+  if (/(니다|세요|해요)[.!]?$/.test(l)) return false;   // 안내문
+  if (/^[\d\s\-.:/()]+$/.test(l)) return false;
+  if (/^[▶•※*]/.test(l)) return false;
+  return true;
 }
 
 /**

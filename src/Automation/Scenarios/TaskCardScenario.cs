@@ -140,6 +140,8 @@ namespace GongmunHelper.Automation.Scenarios
         public long ElapsedMs;
         /// <summary>기안 문서관리카드였음 (편철·문서처리 같은 마무리 없음)</summary>
         public bool Draft;
+        /// <summary>결재대기 [일괄과제결재] 창에서 연 과제카드 창이었음 (그 창의 [결재]는 사람이 누른다)</summary>
+        public bool Batch;
     }
 
     /// <summary>
@@ -210,13 +212,64 @@ namespace GongmunHelper.Automation.Scenarios
             return rows;
         }
 
-        public TaskCardResult Run(WxsScreen docCard, string cardId, string cardName)
+        /// <summary>
+        /// 과제카드 창의 주인 창(문서관리카드가 아닌 창, 예: 결재대기 [일괄과제결재])에 보이는 글자를 줄 단위로 읽는다.
+        /// 고른 공문 제목을 찾는 데만 쓰고 저장·로그하지 않는다. 읽기 전용(COM innerText), 같은 출처 iframe까지.
+        /// </summary>
+        public static List<string> ReadOwnerLines(Selectors sel, WxsWindows wins, IntPtr top)
+        {
+            var lines = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (top == IntPtr.Zero || !Native.Win32.IsWindow(top)) return lines;
+            Action<object, int> walk = null;
+            walk = (docObj, depth) =>
+            {
+                dynamic doc = docObj;
+                string text = null;
+                try { text = (string)doc.body.innerText; } catch { }
+                foreach (var raw in (text ?? "").Split(new[] { '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string l = string.Join(" ", raw.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+                    if (l.Length < 2 || l.Length > 300 || !seen.Add(l)) continue;
+                    lines.Add(l);
+                    if (lines.Count >= 800) return;
+                }
+                if (depth >= 3) return;
+                foreach (var tag in new[] { "IFRAME", "FRAME" })
+                    foreach (var f in IePage.Tags(doc, tag))
+                    {
+                        object sub = null;
+                        try { sub = f.contentWindow.document; } catch { }   // 다른 출처면 건너뜀
+                        if (sub != null && !(sub is DBNull)) walk(sub, depth + 1);
+                    }
+            };
+            foreach (var srv in wins.IeServers(top))
+            {
+                var page = IePage.FromServer(srv, sel);
+                if (page != null) walk(page.Document, 0);
+            }
+            return lines;
+        }
+
+        public TaskCardResult Run(WxsScreen docCard, string cardId, string cardName) => RunCore(docCard, IntPtr.Zero, cardId, cardName);
+
+        /// <summary>
+        /// 결재대기 [일괄과제결재] 창에서 사람이 연 과제카드 창: 그 카드 줄을 고르고 [확인]까지 (창이 닫히면 끝).
+        /// 일괄과제결재 창의 [결재] 등 다른 버튼은 누르지 않는다.
+        /// </summary>
+        public TaskCardResult RunBatch(IntPtr owner, string cardId, string cardName) => RunCore(null, owner, cardId, cardName);
+
+        private TaskCardResult RunCore(WxsScreen docCard, IntPtr batchOwner, string cardId, string cardName)
         {
             if (string.IsNullOrWhiteSpace(cardId) || string.IsNullOrWhiteSpace(cardName))
                 throw new StopException(StopCode.PreconditionFailed, "고른 과제카드가 없어요.");
 
             var sw = Stopwatch.StartNew();
             var t = _sel.Timeouts;
+            bool batch = docCard == null;
+            if (batch && (batchOwner == IntPtr.Zero || !Native.Win32.IsWindow(batchOwner)))
+                throw new StopException(StopCode.WindowClosed, "일괄과제결재 창을 찾지 못해서 멈췄어요.");
+            IntPtr ownerHwnd = batch ? batchOwner : docCard.TopHwnd;
             WxsScreen dlg = null;
             IePage frame = null;
             bool dialogExpected = false;
@@ -226,14 +279,14 @@ namespace GongmunHelper.Automation.Scenarios
             string evalKey = null;
             string openToken = null;
             // 기안 창은 고른 카드가 다른 표(taskCardInfoDraft)에 들어가고, 편철이 아니라 과제카드를 넣기만 한다
-            bool draft = _dc.IsDraftUrl(docCard.Page.Url);
-            string infoId = _dc.TaskCardInfoId(docCard.Page.Url);
+            bool draft = !batch && _dc.IsDraftUrl(docCard.Page.Url);
+            string infoId = batch ? null : _dc.TaskCardInfoId(docCard.Page.Url);
 
             Action<string> tick = ctx =>
             {
                 _alerts.Check(ctx);
-                if (!docCard.IsAlive)
-                    throw new StopException(StopCode.WindowClosed, "공문 창이 닫혀서 멈췄어요.");
+                if (batch ? !Native.Win32.IsWindow(ownerHwnd) : !docCard.IsAlive)
+                    throw new StopException(StopCode.WindowClosed, batch ? "일괄과제결재 창이 닫혀서 멈췄어요." : "공문 창이 닫혀서 멈췄어요.");
                 if (dialogExpected && (dlg == null || !dlg.IsAlive))
                     throw new StopException(StopCode.WindowClosed, "과제카드 창이 닫혀서 멈췄어요.");
             };
@@ -253,9 +306,12 @@ namespace GongmunHelper.Automation.Scenarios
                 {
                     Code = "tkcrd.open_dialog",
                     Label = "과제카드 창 여는 중",
-                    Pre = () => _dc.MatchesTaskCardUrl(docCard.Page.Url) && docCard.Page.Exists(_dc.Id("chooseTaskCard")),
-                    PreFailMessage = "문서관리카드에서 과제카드 돋보기를 찾지 못했어요.",
-                    SkipIf = () => (dlg = FindDialog(_sel, _wins, docCard.TopHwnd)) != null,
+                    // 일괄과제결재: 사람이 연 과제카드 창이 이미 있어야 한다 (이 프로그램이 그 창의 돋보기를 누르지 않음)
+                    Pre = () => !batch && _dc.MatchesTaskCardUrl(docCard.Page.Url) && docCard.Page.Exists(_dc.Id("chooseTaskCard")),
+                    PreFailMessage = batch
+                        ? "과제카드 창이 닫혔어요. 일괄과제결재 창에서 과제카드 돋보기를 다시 눌러 주세요."
+                        : "문서관리카드에서 과제카드 돋보기를 찾지 못했어요.",
+                    SkipIf = () => (dlg = FindDialog(_sel, _wins, ownerHwnd)) != null,
                     Act = () =>
                     {
                         if (before == null) before = docCard.Page.Text(infoId);
@@ -278,7 +334,7 @@ namespace GongmunHelper.Automation.Scenarios
                     Act = () =>
                     {
                         dialogExpected = true;
-                        if (before == null) before = docCard.Page.Text(infoId);
+                        if (before == null && !batch) before = docCard.Page.Text(infoId);
                     },
                     Verify = () =>
                     {
@@ -331,7 +387,7 @@ namespace GongmunHelper.Automation.Scenarios
                 new Step
                 {
                     Code = "tkcrd.confirm",
-                    Label = draft ? "과제카드 넣기" : "과제카드 편철",
+                    Label = draft || batch ? "과제카드 넣기" : "과제카드 편철",
                     Act = () =>
                     {
                         dialogExpected = false;
@@ -340,6 +396,8 @@ namespace GongmunHelper.Automation.Scenarios
                     Verify = () =>
                     {
                         if (dlg.IsAlive) return false;
+                        // 일괄과제결재 창은 화면 구조를 모르므로, 알림 없이 과제카드 창이 닫힌 것까지만 본다
+                        if (batch) return true;
                         string now = docCard.Page.Text(infoId) ?? "";
                         return core.Length > 0 && TaskCardScript.Compact(now).Contains(core);
                     },
@@ -357,9 +415,10 @@ namespace GongmunHelper.Automation.Scenarios
             return new TaskCardResult
             {
                 Applied = true,
-                ShownText = docCard.Page.Text(infoId) ?? "",
+                ShownText = batch ? "" : docCard.Page.Text(infoId) ?? "",
                 ElapsedMs = sw.ElapsedMilliseconds,
                 Draft = draft,
+                Batch = batch,
             };
         }
     }

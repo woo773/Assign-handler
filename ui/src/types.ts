@@ -182,12 +182,13 @@ export type HostMessage =
   | { type: 'init'; version: string; demo: boolean; staff: Staff[]; history: HistoryRecord[]; settings: Settings; dict: DeptDict | null; duty: DutyDict | null; taskCards?: TaskCardRecord[]; taskCardOn?: boolean; tkCache?: TaskCardCache | null }
   /** 과제카드 창이 떠서 목록을 읽는 중 / 다 읽음 / 못 읽음 / 사람이 닫음 / 사람이 직접 골라 문서관리카드 칸이 바뀜 */
   | { type: 'tkcrd:reading'; cardId: string }
-  | { type: 'tkcrd:list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[] }
+  /** batch = 결재대기 [일괄과제결재] 창에서 연 과제카드 창 (lines = 그 창에서 읽은 글자 줄, 고른 공문 제목을 찾는 데 씀) */
+  | { type: 'tkcrd:list'; cardId: string; title: string; origDept: string; current: string; cards: TaskCard[]; batch?: boolean; lines?: string[] }
   | { type: 'tkcrd:failed'; cardId: string; message: string }
   | { type: 'tkcrd:closed'; cardId: string }
   | { type: 'tkcrd:picked'; cardId: string; text: string; draft?: boolean }
   | { type: 'tkcrd:step'; cardId: string; step: StepInfo }
-  | { type: 'tkcrd:done'; cardId: string; name: string; ms: number; draft?: boolean }
+  | { type: 'tkcrd:done'; cardId: string; name: string; ms: number; draft?: boolean; batch?: boolean }
   | { type: 'tkcrd:stopped'; cardId: string; message: string }
   | { type: 'tkcrd:history'; records: TaskCardRecord[] }
   /** 마무리: 대국민공개여부 읽음 / [문서처리] 뒤 화면 (window = 문서처리 창이 뜸, alert = 알림창, closed = 공문 창 닫힘) */
@@ -245,7 +246,8 @@ export type UiMessage =
   | { type: 'list:assign'; key: string; people: LinePerson[]; record: HistoryRecord }
   /** 과제카드: 돋보기 눌러 창 열기 / 이 카드로 편철 / 사람이 직접 고른 카드 배우기 */
   | { type: 'tkcrd:open'; cardId: string }
-  | { type: 'tkcrd:apply'; cardId: string; id: string; name: string; record: TaskCardRecord }
+  /** records = 일괄과제결재에서 공문마다 남길 편철 기록 (있으면 record 대신) */
+  | { type: 'tkcrd:apply'; cardId: string; id: string; name: string; record: TaskCardRecord; records?: TaskCardRecord[] }
   | { type: 'tkcrd:learn'; record: TaskCardRecord }
   /** 마무리: 공개 여부 읽기 / [문서처리] 누르기 (뜬 창의 마지막 확인은 사람이) */
   | { type: 'finish:read'; cardId: string }

@@ -18,7 +18,7 @@ import { analyzeTables, likelyListAttachments, type AttachHit, type AttachmentCa
 import { assigns, findMe, isAdminStaff, isVp, ROLE_AS, ROLE_DESC, ROLE_LABEL, SELF } from './roles.ts';
 import { RegisterImport } from './RegisterImport.tsx';
 import { TaskCardBar, TaskCardBox, type FinishState, type TaskCardState } from './TaskCardBox.tsx';
-import { cardFromShown, titleWords } from './taskcard.ts';
+import { batchTitles, cardFromShown, titleWords } from './taskcard.ts';
 import type { TaskCard, TaskCardRecord } from './types.ts';
 
 type Phase =
@@ -86,7 +86,9 @@ export function App() {
   const [tkRecords, setTkRecords] = useState<TaskCardRecord[]>([]);
   const [tkOn, setTkOn] = useState(false);
   /** 마지막으로 읽은 과제카드 목록 (사람이 직접 고른 카드를 알아보고 배우려고) */
-  const tkLast = useRef<{ cardId: string; title: string; origDept: string; cards: TaskCard[] } | null>(null);
+  const tkLast = useRef<{ cardId: string; title: string; origDept: string; cards: TaskCard[]; titles?: string[] } | null>(null);
+  /** 일괄과제결재 창의 고른 공문을 찾을 때 쓰는 결재대기 목록 (메시지 처리에서 최신 값을 보려고) */
+  const listRowsRef = useRef<WebRow[]>([]);
   /** 주무관 일괄 배부: 남은 건 · 진행 중인가 · 화면 표시 */
   const batchQ = useRef<BatchItem[]>([]);
   const batchOn = useRef(false);
@@ -226,7 +228,7 @@ export function App() {
           setRegister({ fileName: m.fileName, text: m.text, problem: m.problem, seq: Date.now() });
           setView('settings');
           break;
-        case 'list': setListRows(m.rows); setListState(m.state); setListPage(m.page); seqOpenRef.current(m.rows, m.state, m.page); break;
+        case 'list': setListRows(m.rows); listRowsRef.current = m.rows; setListState(m.state); setListPage(m.page); seqOpenRef.current(m.rows, m.state, m.page); break;
         case 'list:reading': setListState('reading'); break;
         case 'list:opened': setPhase((p) => (p.kind === 'running' ? { ...p, cardId: m.cardId } : p)); break;
         case 'doc:reading':
@@ -269,10 +271,13 @@ export function App() {
           setTk((t) => (t && t.cardId === m.cardId && t.status !== 'running' ? null : t));
           break;
         case 'tkcrd:reading': setTk({ status: 'reading', cardId: m.cardId }); setView((v) => (v === 'setup' ? v : 'home')); break;
-        case 'tkcrd:list':
-          tkLast.current = { cardId: m.cardId, title: m.title, origDept: m.origDept, cards: m.cards };
-          setTk({ status: 'list', cardId: m.cardId, title: m.title, origDept: m.origDept, current: m.current, cards: m.cards });
+        case 'tkcrd:list': {
+          // 일괄과제결재: 창에서 읽은 글자 줄 중 결재대기 목록의 제목과 맞는 것 = 함께 편철할 공문
+          const titles = m.batch ? batchTitles(m.lines ?? [], listRowsRef.current) : undefined;
+          tkLast.current = { cardId: m.cardId, title: m.title, origDept: m.origDept, cards: m.cards, titles };
+          setTk({ status: 'list', cardId: m.cardId, title: m.title, origDept: m.origDept, current: m.current, cards: m.cards, titles });
           break;
+        }
         case 'tkcrd:failed': setTk({ status: 'failed', cardId: m.cardId, message: m.message }); break;
         case 'tkcrd:closed':
           setTk((t) => (t && t.cardId === m.cardId && (t.status === 'list' || t.status === 'reading' || t.status === 'failed') ? null : t));
@@ -298,8 +303,9 @@ export function App() {
           });
           break;
         case 'tkcrd:done':
-          setTk({ status: 'done', cardId: m.cardId, name: m.name, draft: !!m.draft });
-          if (!m.draft) readFinish(m.cardId);   // 기안은 과제카드만 넣고 끝 (문서처리 없음)
+          setTk({ status: 'done', cardId: m.cardId, name: m.name, draft: !!m.draft, batch: !!m.batch });
+          // 기안은 과제카드만 넣고 끝 (문서처리 없음). 일괄과제결재의 [결재]도 사람이 누른다
+          if (!m.draft && !m.batch) readFinish(m.cardId);
           break;
         case 'finish:info': {
           // 설정 '접수한 공개·비공개 설정으로 바로 접수': 공개 여부를 읽었고 [문서처리]를 누를 수 있으면 묻지 않고 바로
@@ -451,13 +457,18 @@ export function App() {
             }}
             onSaveSkip={() => send({ type: 'doc:savepc:skip' })}
             onRefreshList={() => showTaskCards(tk.cardId, true)}
-            onApply={(card, words, dept) => {
+            onApply={(card, wordsEach, dept) => {
               setTk({ status: 'running', cardId: tk.cardId, name: card.name, steps: [] });
-              send({ type: 'tkcrd:apply', cardId: tk.cardId, id: card.id, name: card.name, record: { words, dept, cardId: card.id, name: card.name, at: '' } });
+              const records = wordsEach.filter((w) => w.length > 0).map((words) => ({ words, dept, cardId: card.id, name: card.name, at: '' }));
+              send({
+                type: 'tkcrd:apply', cardId: tk.cardId, id: card.id, name: card.name,
+                record: records[0] ?? { words: [], dept, cardId: card.id, name: card.name, at: '' },
+                records: records.length > 1 ? records : undefined,
+              });
             }}
             onRetry={() => {
               const last = tkLast.current;
-              if (last && last.cardId === tk.cardId) setTk({ status: 'list', cardId: last.cardId, title: last.title, origDept: last.origDept, current: '', cards: last.cards });
+              if (last && last.cardId === tk.cardId) setTk({ status: 'list', cardId: last.cardId, title: last.title, origDept: last.origDept, current: '', cards: last.cards, titles: last.titles });
             }}
             onClose={() => setTk(null)}
           />

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cardFromShown, cleanTitle, rankTaskCards, splitName, titleWords } from './taskcard.ts';
+import { batchTitles, cardFromShown, cleanTitle, rankTaskCards, rankTaskCardsMulti, splitName, titleWords } from './taskcard.ts';
 import type { TaskCard, TaskCardRecord } from './types.ts';
 
 // 교육지원청 부서의 실제 단위과제카드 이름 모양 (일부)
@@ -62,4 +62,46 @@ test('문서관리카드 과제카드 칸 글자 → 카드', () => {
   assert.equal(cardFromShown('[교육원강사및학생선발] 영재교육원강사선발관리', CARDS)?.id, 'C8');
   assert.equal(cardFromShown('', CARDS), null);
   assert.equal(cardFromShown('없는 카드', CARDS), null);
+});
+
+test('일괄과제결재: 여러 공문 제목을 합쳐 하나를 추천', () => {
+  const titles = [
+    '(방학초) 교육공무원(초등학교 교사) 질병휴직 복직 발령 보고',
+    '(신학초)교육공무원 육아휴직 발령 보고',
+    '(창일초) 교육공무원 휴직 연장 보고',
+  ];
+  const r = rankTaskCardsMulti(titles, CARDS, []);
+  assert.equal(r.picks[0].card.name, '[교직원휴직및복직관리] 교육공무원휴직및복직관리');
+  assert.ok(r.common.includes('교육공무원'));
+  assert.equal(r.wordsEach.length, 3);
+  assert.ok(r.picks[0].reasons.some((x) => x.includes('3건 중')));
+});
+
+test('일괄과제결재: 한 건만 다른 공문이어도 많은 쪽을 따른다', () => {
+  const r = rankTaskCardsMulti([
+    '2027학년도 영재교육원 학생 선발 계획 안내',
+    '영재교육원 학생 선발 결과 보고',
+    '2026 청소년 흡연 예방교육 운영 안내',
+  ], CARDS, []);
+  assert.equal(r.picks[0].card.name, '[교육원강사및학생선발] 영재교육원학생선발관리');
+});
+
+test('일괄과제결재: 제목이 하나면 보통 추천과 같다', () => {
+  const t = '수석교사 업적평가 자료 제출';
+  assert.equal(rankTaskCardsMulti([t], CARDS, []).picks[0].card.id, rankTaskCards(t, '', CARDS, []).picks[0].card.id);
+  assert.equal(rankTaskCardsMulti([], CARDS, []).picks.length, 0);
+});
+
+test('일괄과제결재 창 글자 → 고른 공문 제목', () => {
+  const rows = [
+    { title: '(방학초) 교육공무원(초등학교 교사) 질병휴직 복직 발령 보고', docNo: '초등교육지원과-14663' },
+    { title: '2026년 학교폭력 실태조사 안내', docNo: '초등교육지원과-14687' },
+    { title: '(신학초)교육공무원 육아휴직 발령 보고', docNo: '초등교육지원과-14728' },
+  ];
+  const lines = ['일괄과제결재', '의견작성', '제목', '(방학초) 교육공무원(초등학교 교사) 질병휴직 복직 발령 보고', '(신학초)교육공무원 육아휴직…'];
+  assert.deepEqual(batchTitles(lines, rows), [rows[0].title, rows[2].title]);
+  // 목록이 없으면 제목처럼 보이는 줄
+  assert.deepEqual(batchTitles(lines, []), ['(방학초) 교육공무원(초등학교 교사) 질병휴직 복직 발령 보고', '(신학초)교육공무원 육아휴직…']);
+  // 문서번호만 보여도 찾는다
+  assert.deepEqual(batchTitles(['초등교육지원과-14687'], rows), [rows[1].title]);
 });
