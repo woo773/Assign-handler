@@ -225,6 +225,17 @@ namespace GongmunHelper.Automation.Tests
         }
 
         [Fact]
+        public void 결재선_표는_위가_마지막_순번_담당자가_맨_위_부장이_그_아래()
+        {
+            // 계획 [부장, 담당자]의 표 안 자리 (위에서부터 0)
+            Assert.True(ApprovalLinePlan.OrderOk(new[] { 1, 0 }));      // 담당자 순번 3(맨 위), 부장 순번 2
+            Assert.False(ApprovalLinePlan.OrderOk(new[] { 0, 1 }));     // 부장이 위 = 부장 3, 담당자 2 (잘못)
+            Assert.True(ApprovalLinePlan.OrderOk(new[] { 0 }));         // 담당자만
+            Assert.False(ApprovalLinePlan.OrderOk(new[] { 1 }));        // 담당자 위에 다른 사람
+            Assert.False(ApprovalLinePlan.OrderOk(new[] { -1, 0 }));    // 결재선에 없음
+        }
+
+        [Fact]
         public void 담당자가_마지막이_아니면_오류()
         {
             var plan = new ApprovalLinePlan();

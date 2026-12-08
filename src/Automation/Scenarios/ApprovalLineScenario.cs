@@ -116,8 +116,11 @@ namespace GongmunHelper.Automation.Scenarios
             });
 
             // 2~4. 사람마다 검색 → 선택 → 추가
+            // [추가]한 사람은 지금 처리자(교감 등, 순번 1) 바로 위 순번 2 자리에 들어간다 (2026-12-08 화면 확인:
+            // 부장 → 담당자 차례로 넣으면 담당자 2, 부장 3이 됨). 그래서 마지막 사람(담당자)부터 거꾸로 넣어
+            // 순번 2 = 부장(업무관리자), 순번 3 = 담당자(업무담당자)가 되게 한다. i는 계획 안 번호 그대로.
             int searching = -1;
-            for (int i = 0; i < plan.People.Count; i++)
+            for (int i = plan.People.Count - 1; i >= 0; i--)
             {
                 var p = plan.People[i];
                 int who = i;
@@ -331,7 +334,9 @@ namespace GongmunHelper.Automation.Scenarios
                 AlertContext = "roles",
             });
 
-            // 6. 순서 확인 (부장 → 담당자, 담당자가 맨 마지막)
+            // 6. 순서 확인 (부장 → 담당자, 담당자가 맨 마지막 순번)
+            // 결재선 표는 순번이 큰 사람이 위에 있다 (맨 위 = 마지막 처리자). 그래서 표 위에서부터 읽으면
+            // 담당자가 맨 위(0), 그 아래가 부장 — 계획 순서(부장 → 담당자)와 거꾸로여야 한다.
             // `확인 필요`: fncUp/fncDown 사용 전 '줄 선택' 방식 점검 전이라, 지금은 순서가 다르면 멈춘다.
             steps.Add(new Step
             {
@@ -342,9 +347,7 @@ namespace GongmunHelper.Automation.Scenarios
                     var ids = ChargeIdsInLine(dlg);
                     var pos = plan.People.Select(pp =>
                         ids.FindIndex(x => string.Equals(x, _rc.Template("chargeSelect", pp.UserId.Trim()), StringComparison.OrdinalIgnoreCase))).ToList();
-                    if (pos.Any(x => x < 0)) return false;
-                    for (int k = 1; k < pos.Count; k++) if (pos[k] <= pos[k - 1]) return false;
-                    if (pos.Last() != ids.Count - 1) return false;
+                    if (!ApprovalLinePlan.OrderOk(pos)) return false;
                     var handlers = ids.Where(x => Trim(dlg.Page.Text(x)) == handler).ToList();
                     return handlers.Count == 1;
                 },

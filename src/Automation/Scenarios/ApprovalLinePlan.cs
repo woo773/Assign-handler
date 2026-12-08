@@ -92,6 +92,17 @@ namespace GongmunHelper.Automation.Scenarios
             return ids.Count == 1 ? ids[0] : null;
         }
 
+        /// <summary>
+        /// 결재선 표(위에서부터)에서 계획한 사람들의 자리(계획 순서 = 처리 순서, 담당자가 마지막)가 맞는지.
+        /// 표는 순번이 큰 사람이 위에 있으므로 담당자가 맨 위(0)이고, 계획의 앞사람일수록 아래(자리 번호가 큼)여야 한다.
+        /// </summary>
+        public static bool OrderOk(IList<int> pos)
+        {
+            if (pos == null || pos.Count == 0 || pos.Any(x => x < 0)) return false;
+            for (int k = 1; k < pos.Count; k++) if (pos[k] >= pos[k - 1]) return false;
+            return pos[pos.Count - 1] == 0;
+        }
+
         /// <summary>'김하늘(교사)' → '김하늘'</summary>
         public static string NameOfTitle(string title)
         {

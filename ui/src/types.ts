@@ -68,6 +68,8 @@ export interface Settings {
   tkSave: 'save' | 'direct';
   /** 본인 접수 편철 뒤 공개 여부를 묻지 않고 그대로 [문서처리]·[확인]까지 */
   autoFinish: boolean;
+  /** 교감: 담당자의 부장을 업무관리자로 함께 넣기 (끄면 담당자만) */
+  headManager?: boolean;
   /** 우리 학교·부서 이름 (여러 학교가 섞인 첨부 명단에서 우리 학교 줄만 고름) */
   orgName: string;
   /** 사용자 역할. 빈칸이면 아직 고르지 않음 → 처음 설정 화면을 보여 준다 */

@@ -66,15 +66,18 @@ test('결재대기 한 줄: 문서번호(우리 접수번호)는 쓰지 않고 �
   assert.equal(infoFromRow({ title: 'x', docNo: '서울북부초-1', dept: '서울가상초등학교' }, 'sanctn').origDept, '');
 });
 
-test('교감: 부장 → 담당자, 본인은 후보에서 뺀다', () => {
+test('교감: 기본은 담당자만, "부장을 관리자로 지정"을 켜면 부장 → 담당자. 본인은 후보에서 뺀다', () => {
   const vp = S('강교감', { userId: 'vp', position: '교감' });
   const head = S('윤부장', { userId: 'h1', position: '교사', dept: '생활교육부', isHead: true });
   const sv = S('이폭력', { dept: '생활교육부', duties: '학교폭력, 생활지도', headId: 'h1' });
   const staff = [vp, head, sv];
-  const s = suggestLine(infoFromRow({ title: '학교폭력 예방교육 결과 제출', docNo: '서울북부초-5', dept: '서울특별시교육청 민주시민교육과' }, 'sanctn'),
-    staff, [], SET({ role: 'vp', me: staffKey(vp) }), null, duty);
-  assert.equal(s.withHead, true);
+  const info = infoFromRow({ title: '학교폭력 예방교육 결과 제출', docNo: '서울북부초-5', dept: '서울특별시교육청 민주시민교육과' }, 'sanctn');
+  const s = suggestLine(info, staff, [], SET({ role: 'vp', me: staffKey(vp) }), null, duty);
+  assert.equal(s.withHead, false);
   assert.equal(s.top?.staff.name, '이폭력');
   assert.ok(!s.rec.candidates.some((c) => c.staff.name === '강교감'));
-  assert.deepEqual(lineOf(sv, staff, s.withHead).map((x) => x.name), ['윤부장', '이폭력']);
+  assert.deepEqual(lineOf(sv, staff, s.withHead).map((x) => x.name), ['이폭력']);
+  const h = suggestLine(info, staff, [], SET({ role: 'vp', me: staffKey(vp), headManager: true }), null, duty);
+  assert.equal(h.withHead, true);
+  assert.deepEqual(lineOf(sv, staff, h.withHead).map((x) => x.name), ['윤부장', '이폭력']);
 });

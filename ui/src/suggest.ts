@@ -39,7 +39,8 @@ export function suggestLine(
   const role: Role = settings.role || 'vp';
   const me = findMe(staff, settings.me);
   const clerkSchool = role === 'clerk' && settings.orgKind === 'school';
-  const withHead = role === 'vp' || (role === 'clerk' && !clerkSchool);
+  // 교감은 '부장을 관리자로 지정'을 켰을 때만 부장을 넣는다 (기본: 담당자만)
+  const withHead = (role === 'vp' && !!settings.headManager) || (role === 'clerk' && !clerkSchool);
   const vpStaff = clerkSchool ? staff.find(isVp) ?? null : null;
 
   // 추천: 부장은 우리 부서 안에서, 교감은 본인 빼고, 그 밖은 전체에서

@@ -48,6 +48,8 @@ namespace GongmunHelper.Data
         [JsonProperty("tkSave")] public string TkSave { get; set; } = "save";
         /// <summary>본인 접수 편철 뒤: 문서관리카드의 공개 여부를 묻지 않고 그대로 [문서처리]·문서처리 창 [확인]까지 (2026-12-05 사용자 지시)</summary>
         [JsonProperty("autoFinish")] public bool AutoFinish { get; set; }
+        /// <summary>교감: 담당자의 부장을 업무관리자로 결재선에 함께 넣기 (배부 화면 체크박스, 기본 꺼짐 = 담당자만, 2026-12-08 사용자 지시)</summary>
+        [JsonProperty("headManager")] public bool HeadManager { get; set; }
         /// <summary>우리 학교·부서 이름 (여러 학교가 섞인 첨부 명단에서 우리 학교 줄만 고르는 데 씀)</summary>
         [JsonProperty("orgName")] public string OrgName { get; set; } = "";
         /// <summary>사용자 역할: vp(교감)·head(부장)·teacher(교사)·clerk(주무관). 빈칸이면 처음 설정 화면을 띄운다.</summary>
@@ -67,6 +69,7 @@ namespace GongmunHelper.Data
             AutoUpdate = AutoUpdate,
             TkSave = TkSave == "direct" ? "direct" : "save",
             AutoFinish = AutoFinish,
+            HeadManager = HeadManager,
             OrgName = (OrgName ?? "").Trim().Length > 40 ? OrgName.Trim().Substring(0, 40) : (OrgName ?? "").Trim(),
             ConfidentRatio = double.IsNaN(ConfidentRatio) || ConfidentRatio < 1.1 || ConfidentRatio > 5 ? 1.6 : ConfidentRatio,
             HistoryDays = HistoryDays < 30 ? 30 : HistoryDays > 1825 ? 1825 : HistoryDays,

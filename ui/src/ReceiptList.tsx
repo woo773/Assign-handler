@@ -28,6 +28,18 @@ function assignOf(s: LineSuggestion, pick: string | undefined, staff: Staff[]) {
   return { key, handler, line, noId, canAssign, corrected: !!s.defaultKey && s.defaultKey !== key };
 }
 
+/** 교감: '부장을 관리자로 지정' (끄면 담당자만 업무담당자로 넣는다) */
+export function HeadToggle(props: { on: boolean; onChange?: (on: boolean) => void }) {
+  if (!props.onChange) return null;
+  const onChange = props.onChange;
+  return (
+    <label class="head-toggle small" title="켜면 담당자의 부장을 업무관리자로 먼저 넣고, 담당자를 그다음 업무담당자로 넣어요">
+      <input type="checkbox" checked={props.on} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} />
+      부장을 관리자로 지정
+    </label>
+  );
+}
+
 /** 일괄 배부 한 건 */
 export interface BatchItem { row: WebRow; people: LinePerson[]; record: HistoryRecord; summary: string }
 
@@ -52,6 +64,8 @@ export function ReceiptList(props: {
   onSelf: (row: WebRow, record: HistoryRecord) => void;
   onRefresh: () => void;
   goStaff: () => void;
+  /** 교감: '부장을 관리자로 지정' 체크박스 */
+  onHeadManager?: (on: boolean) => void;
   /** [하나씩 차례로 열면서 처리하기] (없으면 버튼 숨김) */
   onSeq?: () => void;
   /** 차례로 처리하는 중 (버튼 잠금) */
@@ -110,6 +124,9 @@ export function ReceiptList(props: {
           <button class="link" onClick={props.onRefresh} disabled={state === 'reading'}>{state === 'reading' ? '읽는 중…' : '새로 읽기'}</button>
         </span>
       </div>
+      {!simple && props.settings.role === 'vp' && (
+        <HeadToggle on={!!props.settings.headManager} onChange={props.onHeadManager} />
+      )}
       {staff.length === 0 && (
         <div class="banner warn">담당자 명단이 비어 있어요. <button class="link" onClick={props.goStaff}>담당자 등록하기</button></div>
       )}
