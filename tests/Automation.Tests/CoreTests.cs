@@ -24,6 +24,18 @@ namespace GongmunHelper.Automation.Tests
         }
 
         [Fact]
+        public void 공람지정_창_설정을_읽는다()
+        {
+            var s = Load();
+            Assert.NotNull(s.CnrsAppn);
+            Assert.Equal("recptnGroup", s.CnrsAppn.Name("groupCheck"));
+            Assert.Equal("btnCnrsAppn", s.DocCard.Id("viewerAppoint"));
+            // 공람지정 창에서 부르는 스크립트는 닫기뿐 (금지 목록에 걸리지 않음)
+            Assert.False(s.IsForbiddenScript(s.CnrsAppn.Script("close")));
+            Assert.Equal("docprocess", s.DocProcess.Id("processDoc"));
+        }
+
+        [Fact]
         public void 첨부_이름_확장자_뒤_숫자를_뗀다()
         {
             Assert.Equal("대상자 추천 명단.xlsx", GongmunHelper.Automation.Reading.DocCardReader.CleanAttachmentName("대상자 추천 명단.xlsx2"));

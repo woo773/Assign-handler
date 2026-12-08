@@ -10,6 +10,7 @@ namespace GongmunHelper.Automation.Scenarios
     /// <summary>
     /// 교감·부장: 결재대기 공문에서 결재경로(부장 → 담당자)를 [확인]까지 마친 뒤
     /// [문서처리](processdoc) → 문서처리 창(처리구분 '결재' 하나, 의견 빈칸)의 [확인] → 확인 알림 (2026-12-03 사용자 지시).
+    /// 내 줄이 '업무관리자'면 처리구분이 '문서처리' 하나만 나오는 창이 뜬다 → 그때도 [확인] (2026-12-08 사용자 지시).
     /// [결재올림](sanctndoc)은 누르지 않는다. 허용 목록에 없는 알림창은 누르지 않고 멈춘다.
     /// </summary>
     public sealed class SanctnFinish
@@ -46,8 +47,8 @@ namespace GongmunHelper.Automation.Scenarios
                     Pre = () => Applicable(_sel, card),
                     PreFailMessage = "공문 창의 [문서처리] 버튼을 찾지 못했어요. 직접 처리해 주세요.",
                     Act = () => card.Page.PostClick(dc.Id("processDoc")),
-                    // 문서처리 창(처리구분 '결재')이 뜨거나, 창 없이 처리되어 공문 창이 닫힘
-                    Verify = () => (needConfirm = confirm.IsOpenFor("approve")) || !card.IsAlive,
+                    // 문서처리 창(처리구분 '결재', 내 줄이 업무관리자면 하나뿐인 '문서처리')이 뜨거나, 창 없이 처리되어 공문 창이 닫힘
+                    Verify = () => (needConfirm = confirm.IsOpenForApprove()) || !card.IsAlive,
                     TimeoutMs = 15000,
                     VerifyFailMessage = "[문서처리]를 눌렀는데 문서처리 창이 뜨지 않았어요. 공문 창을 확인해 주세요.",
                     AlertContext = AlertContext,

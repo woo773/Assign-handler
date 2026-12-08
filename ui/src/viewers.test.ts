@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractGrades, namesInText, recommendViewers, staffGrades } from './viewers.ts';
+import { extractGrades, groupGrade, namesInText, pickGroups, recommendViewers, staffGrades } from './viewers.ts';
 import type { Staff } from './types.ts';
 
 const S = (name: string, duties: string, extra: Partial<Staff> = {}): Staff => ({
@@ -55,4 +55,14 @@ test('전 학년이면 학년 후보는 체크하지 않는다', () => {
   const r = recommendViewers({ title: '전학년 안전교육 안내', attachments: [] }, null, staff);
   assert.equal(r.allGrades, true);
   assert.equal(r.candidates[0].preselect, false);
+});
+
+test('공람그룹: 공문에 나온 학년 그룹만 처음부터 체크 (학년도·전 학년은 빼기)', () => {
+  const G = (id: string, name: string) => ({ id, name, tree: 'Cmmn' });
+  const groups = [G('a', '(2026)목원초(교원)'), G('b', '(2026)목원초(5학년)'), G('c', '(2026)목원초(6학년)'), G('d', '(2026)목원초 부장단')];
+  assert.equal(groupGrade('(2026)목원초(5학년)'), 5);
+  assert.equal(groupGrade('2026학년도 교원'), null);
+  assert.deepEqual([...pickGroups(groups, { grades: [5], allGrades: false })], ['b']);
+  assert.deepEqual([...pickGroups(groups, { grades: [1, 2, 3, 4, 5, 6], allGrades: true })], []);
+  assert.deepEqual([...pickGroups(groups, { grades: [], allGrades: false })], []);
 });

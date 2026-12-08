@@ -202,6 +202,7 @@ export type HostMessage =
   | { type: 'doc:reading'; cardId: string }
   | { type: 'doc'; cardId: string; info: DocInfo }
   | { type: 'doc:body'; cardId: string; state: BodyState; text?: string | null; message?: string | null }
+  | { type: 'vgroups'; state: 'reading' | 'ok' | 'failed' | 'none'; groups?: { id: string; name: string; tree: string }[] }
   /** pick = 자동으로 열어 읽지 못함 → 저장해 둔 파일을 직접 고를 수 있음 */
   | { type: 'attach:result'; cardId: string; name: string; ok: boolean; tables?: string[][][] | null; problem?: string | null; cancelled?: boolean; pick?: boolean }
   | { type: 'doc:closed'; cardId: string }

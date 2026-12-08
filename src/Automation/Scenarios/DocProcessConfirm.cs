@@ -42,24 +42,68 @@ namespace GongmunHelper.Automation.Scenarios
         /// <summary>주무관 [접수] 뒤 뜨는 같은 창(처리구분 '접수')의 [확인].</summary>
         public bool RunAccept(WxsScreen docCard) => Press(docCard, "accept", "접수", "receipt", null);
 
-        /// <summary>교감·부장 결재대기 공문: 결재경로 지정 뒤 [문서처리] → 처리구분 '결재' 창의 [확인].</summary>
-        public bool RunApprove(WxsScreen docCard) => Press(docCard, "approve", "결재", SanctnFinish.AlertContext, null);
+        /// <summary>
+        /// 교감·부장 결재대기 공문: 결재경로 지정 뒤 [문서처리] → 처리구분 '결재' 창의 [확인].
+        /// 내 줄이 '업무관리자'면 같은 창에 처리구분이 '문서처리' 하나만 나온다 (2026-12-08 화면 확인·사용자 지시) →
+        /// 그 경우도 [확인]. 다만 '문서처리'는 선택지가 그것 하나뿐일 때만 (결재·반송 등과 섞여 있으면 누르지 않음).
+        /// </summary>
+        public bool RunApprove(WxsScreen docCard) => Press(docCard, ApproveKinds, "결재", SanctnFinish.AlertContext, null);
 
-        /// <summary>창이 이미 떠 있거나 곧 뜨는가 (처리구분 kindKey가 골라진 채)</summary>
-        public bool IsOpenFor(string kindKey)
+        /// <summary>교감·부장 [문서처리] 뒤 [확인]해도 되는 처리구분: '결재', 또는 하나뿐인 '문서처리'</summary>
+        private static readonly KindRule[] ApproveKinds = { new KindRule("approve", false), new KindRule("processDoc", true) };
+
+        private sealed class KindRule
         {
-            var dp = _sel.DocProcess;
-            if (dp == null || !dp.Elements.ContainsKey(kindKey)) return false;
-            var dlg = _wins.FindDialog(dp);
-            return dlg != null && dlg.Page.Exists(dp.Id("submit")) && IePage.IsChecked(dlg.Page.El(dp.Id(kindKey)));
+            public readonly string Key;
+            /// <summary>처리구분 선택지가 이것 하나뿐일 때만</summary>
+            public readonly bool SoleOnly;
+            public KindRule(string key, bool soleOnly) { Key = key; SoleOnly = soleOnly; }
         }
 
-        private bool Press(WxsScreen docCard, string kindKey, string kindLabel, string alertContext, Action extraCheck)
+        /// <summary>창이 이미 떠 있거나 곧 뜨는가 (처리구분 kindKey가 골라진 채)</summary>
+        public bool IsOpenFor(string kindKey) => IsOpenFor(new[] { new KindRule(kindKey, false) });
+
+        /// <summary>교감·부장 결재: '결재' 또는 (선택지 하나뿐인) '문서처리'가 골라진 채 창이 떠 있는가</summary>
+        public bool IsOpenForApprove() => IsOpenFor(ApproveKinds);
+
+        private bool IsOpenFor(KindRule[] kinds)
+        {
+            var dp = _sel.DocProcess;
+            if (dp == null) return false;
+            var dlg = _wins.FindDialog(dp);
+            return dlg != null && dlg.Page.Exists(dp.Id("submit")) && CheckedKind(dlg, dp, kinds) != null;
+        }
+
+        /// <summary>골라진 처리구분이 허용된 것이면 그 규칙, 아니면 null</summary>
+        private static KindRule CheckedKind(WxsScreen dlg, Config.Screen dp, KindRule[] kinds)
+        {
+            int count = -1;
+            foreach (var k in kinds)
+            {
+                if (!dp.Elements.ContainsKey(k.Key) || !IePage.IsChecked(dlg.Page.El(dp.Id(k.Key)))) continue;
+                if (k.SoleOnly)
+                {
+                    if (count < 0)
+                    {
+                        try { count = (int)dlg.Page.Document.getElementsByName(dp.Name("processKind")).length; } catch { count = -1; }
+                    }
+                    if (count != 1) continue;
+                }
+                return k;
+            }
+            return null;
+        }
+
+        private bool Press(WxsScreen docCard, string kindKey, string kindLabel, string alertContext, Action extraCheck) =>
+            Press(docCard, new[] { new KindRule(kindKey, false) }, kindLabel, alertContext, extraCheck);
+
+        private bool Press(WxsScreen docCard, KindRule[] kinds, string kindLabel, string alertContext, Action extraCheck)
         {
             var dp = _sel.DocProcess ?? throw new StopException(StopCode.PreconditionFailed, "문서처리 창 설정이 없어서 [확인]은 직접 눌러 주세요.");
-            if (!dp.Elements.ContainsKey(kindKey))
+            if (!dp.Elements.ContainsKey(kinds[0].Key))
                 throw new StopException(StopCode.PreconditionFailed, $"'{kindLabel}' 처리구분 설정이 없어서 [확인]은 직접 눌러 주세요.");
             WxsScreen dlg = null;
+            KindRule kind = null;
             var t0 = System.Diagnostics.Stopwatch.StartNew();
             // 창이 '다 읽힐 때'(첨부 칸·외부 스크립트, 약 5초)까지 기다리지 않는다. [확인] 버튼이 있고 처리구분이 골라졌으면 바로
             // (누를 때 [확인] 함수가 준비됐는지는 아래에서 스크립트로 확인하고, 아직이면 잠깐 뒤 다시 누른다).
@@ -67,8 +111,10 @@ namespace GongmunHelper.Automation.Scenarios
             {
                 dlg = _wins.FindDialog(dp);
                 if (dlg == null) return false;
-                return dlg.Page.Exists(dp.Id("submit")) && IePage.IsChecked(dlg.Page.El(dp.Id(kindKey)));
+                return dlg.Page.Exists(dp.Id("submit")) && (kind = CheckedKind(dlg, dp, kinds)) != null;
             }, _sel.Timeouts.OpenDialogMs, 50, () => _alerts.Check(alertContext));
+            if (kind == null) kind = kinds[0];
+            string kindKey = kind.Key;
             if (dlg == null) throw new StopException(StopCode.PreconditionFailed, "처리 창을 찾지 못했어요. [확인]은 직접 눌러 주세요.");
             Log.Info(alertContext + ".dialog_found", (int)t0.ElapsedMilliseconds);
 
@@ -82,6 +128,7 @@ namespace GongmunHelper.Automation.Scenarios
                 "var q=document.getElementsByName(" + IePage.Js(dp.Name("processKind")) + "),c=[];" +
                 "for(var i=0;i<q.length;i++){if(q[i].checked)c.push(q[i].id);}" +
                 "if(c.length!==1||c[0]!==" + IePage.Js(dp.Id(kindKey)) + ")return 'kind';" +
+                (kind.SoleOnly ? "if(q.length!==1)return 'kind';" : "") +
                 (dp.Elements.ContainsKey("opinion")
                     ? "var op=document.getElementById(" + IePage.Js(dp.Id("opinion")) + ");if(op&&String(op.value).replace(/\\s/g,'')!=='')return 'opinion';"
                     : "") +

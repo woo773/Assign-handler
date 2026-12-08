@@ -36,6 +36,11 @@ namespace GongmunHelper.Automation.Config
             && s.HasElement("dialog") && s.HasElement("certList") && s.Names.ContainsKey("password")
             && s.Options.ContainsKey("selectedRowClass") && s.Options.ContainsKey("confirmClass") ? s : null;
 
+        /// <summary>공람지정 창. 설정이 모자라면 null (공람그룹 목록 읽기를 끈다).</summary>
+        public Screen CnrsAppn =>
+            Screens.TryGetValue("cnrsAppn", out var s) && !string.IsNullOrEmpty(s.UrlContains) && !string.IsNullOrEmpty(s.WindowClass)
+            && s.HasElement("groupTreeCmmn") && s.Names.ContainsKey("groupCheck") && s.Scripts.ContainsKey("close") ? s : null;
+
         public Screen Get(string key)
         {
             if (!Screens.TryGetValue(key, out var s))

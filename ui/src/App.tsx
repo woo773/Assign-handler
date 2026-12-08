@@ -13,7 +13,11 @@ type UpdateInfo = { state: UpdateState; current: string; latest?: string | null;
 import { infoFromRow, suggestLine, titleOf } from './suggest.ts';
 import { HeadToggle, ReceiptList, type BatchItem } from './ReceiptList.tsx';
 import { StaffEditor } from './StaffEditor.tsx';
-import { recommendViewers } from './viewers.ts';
+import { groupGrade, pickGroups, recommendViewers } from './viewers.ts';
+import type { ViewerGroup } from './viewers.ts';
+
+/** 공람지정 창의 공람그룹 목록 상태 */
+type VGroups = { state: 'reading' | 'ok' | 'failed' | 'none'; groups: ViewerGroup[] };
 import { analyzeTables, likelyListAttachments, type AttachHit, type AttachmentCandidate } from './attachments.ts';
 import { assigns, checksMine, fileRole, findMe, isAdminStaff, isVp, officeRole, ROLE_AS, ROLE_DESC, ROLE_LABEL, ROLES, SELF } from './roles.ts';
 import { RegisterImport } from './RegisterImport.tsx';
@@ -65,6 +69,8 @@ export function App() {
   const [phase, setPhase] = useState<Phase>({ kind: 'none' });
   const [error, setError] = useState<string | null>(null);
   const [body, setBody] = useState<Body | null>(null);
+  /** 공람지정 창의 공람그룹 (실행 중 한 번 읽음) */
+  const [vgroups, setVgroups] = useState<VGroups>({ state: 'none', groups: [] });
   const [attach, setAttach] = useState<AttachState | null>(null);
   const lastDoc = useRef<{ cardId: string; info: DocInfo } | null>(null);
   const pendingSummary = useRef('');
@@ -293,6 +299,10 @@ export function App() {
         case 'doc:body':
           setBody({ cardId: m.cardId, state: m.state, text: m.text ?? null, message: m.message ?? null });
           break;
+        case 'vgroups':
+          // 한 번 읽은 목록은 프로그램이 켜져 있는 동안 그대로 쓴다
+          setVgroups((v) => (m.state === 'ok' ? { state: 'ok', groups: m.groups ?? [] } : v.state === 'ok' ? v : { state: m.state, groups: [] }));
+          break;
         case 'attach:result':
           setAttach((a) => {
             if (!a || a.cardId !== m.cardId) return a;
@@ -516,7 +526,7 @@ export function App() {
         {view === 'home' && (
           <Home
             phase={phase} staff={staff} history={history} settings={settings} dict={dict} duty={duty} body={body}
-            attach={attach}
+            attach={attach} vgroups={vgroups}
             goSettings={() => setView('settings')}
             onSelf={(record, mode) => {
               // 본인 접수·직접 처리 → 바로 과제카드 창을 열어 추천 (접수 전 공문은 돋보기가 없어 빼기)
@@ -605,7 +615,7 @@ function activeCard(phase: Phase): string | null {
 
 function Home(props: {
   phase: Phase; staff: Staff[]; history: HistoryRecord[]; settings: Settings; dict: DeptDict | null; duty: DutyDict | null; body: Body | null;
-  attach: AttachState | null;
+  attach: AttachState | null; vgroups: VGroups;
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
   onAttachPick: (cardId: string, names: string[]) => void;
@@ -714,7 +724,7 @@ function Skeleton() {
 
 function Recommend(props: {
   cardId: string; info: DocInfo; staff: Staff[]; history: HistoryRecord[]; settings: Settings; dict: DeptDict | null; duty: DutyDict | null; body: Body | null;
-  attach: AttachState | null;
+  attach: AttachState | null; vgroups: VGroups;
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
   onAttachPick: (cardId: string, names: string[]) => void;
@@ -783,6 +793,17 @@ function Recommend(props: {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const viewerSig = viewers.candidates.map((c) => c.key + (c.preselect ? '+' : '')).join(',');
   useEffect(() => { setPicked(new Set(viewers.candidates.filter((c) => c.preselect).map((c) => c.key))); }, [viewerSig]);
+  // 공람그룹: 공문에 나온 학년 그룹은 처음부터 체크
+  const groups = props.vgroups.groups;
+  const [pickedGroups, setPickedGroups] = useState<Set<string>>(new Set());
+  const groupSig = props.cardId + '|' + groups.map((g) => g.id).join(',') + '|' + viewers.grades.join(',') + (viewers.allGrades ? '*' : '');
+  useEffect(() => { setPickedGroups(pickGroups(groups, viewers)); }, [groupSig]);
+  const toggleGroup = (id: string) => { const n = new Set(pickedGroups); if (n.has(id)) n.delete(id); else n.add(id); setPickedGroups(n); };
+  const toggleViewer = (k: string) => { const n = new Set(picked); if (n.has(k)) n.delete(k); else n.add(k); setPicked(n); };
+  const viewerBox = (
+    <ViewerBox rec={viewers} body={body} picked={picked} autoBody={settings.autoBody} onToggle={toggleViewer}
+      vgroups={props.vgroups} pickedGroups={pickedGroups} onToggleGroup={toggleGroup} />
+  );
 
   const record = (handlerKey: string, corrected: boolean): HistoryRecord => ({
     words: rec.words, dept: info.origDept || '', handlerId: handlerKey, corrected, at: new Date().toISOString(),
@@ -795,7 +816,8 @@ function Recommend(props: {
     }));
     props.onAssign(props.cardId, people, record(staffKey(handler), !!defaultKey && defaultKey !== staffKey(handler)),
       line.map((s) => s.name).join(' → '),
-      viewers.candidates.filter((c) => picked.has(c.key)).map((c) => c.staff.name));
+      [...groups.filter((g) => pickedGroups.has(g.id)).map((g) => `[그룹] ${g.name}`),
+        ...viewers.candidates.filter((c) => picked.has(c.key)).map((c) => c.staff.name)]);
   };
 
   /** 배부하지 않고 내가 처리 (교감: 직접 처리·공람, 주무관: 게시·종결, 부장: 내 업무) */
@@ -882,8 +904,7 @@ function Recommend(props: {
           done={!!selfDone} onReceive={() => keepSelf(meKey, '내 업무로')}
           // 팀장: 결재대기 공문은 '저장 후 편철'·'바로 편철'로 본인 접수 (결재는 사용자가 직접)
           file={canFile ? (primary) => fileButtons(meKey, primary) : undefined}>
-          <ViewerBox rec={viewers} body={body} picked={picked} autoBody={settings.autoBody}
-            onToggle={(k) => { const n = new Set(picked); if (n.has(k)) n.delete(k); else n.add(k); setPicked(n); }} />
+          {viewerBox}
         </TeacherCheck>
       ) : (
         <>
@@ -958,8 +979,7 @@ function Recommend(props: {
               onPick={(names) => props.onAttachPick(props.cardId, names)} />
           )}
 
-          <ViewerBox rec={viewers} body={body} picked={picked} autoBody={settings.autoBody}
-            onToggle={(k) => { const n = new Set(picked); if (n.has(k)) n.delete(k); else n.add(k); setPicked(n); }} />
+          {viewerBox}
 
           <div class="hint">
             {!withHead && '담당자만 결재선에 넣어요. 지금 업무담당자(나)는 업무관리자로 바뀌어요. '}
@@ -1099,7 +1119,7 @@ function Done({ result, summary, viewers, receipt }: { result: AssignDone; summa
       </p>
       {viewers.length > 0 && (
         <div class="card">
-          <div class="label">공람 추천 ({viewers.length}명)</div>
+          <div class="label">고른 공람 ({viewers.length})</div>
           <p class="small">{viewers.join(', ')}</p>
           <p class="muted small">공람 자동 지정은 준비 중이에요. 문서관리카드 [공람] 탭에서 직접 지정해 주세요.</p>
         </div>
@@ -1215,8 +1235,9 @@ function AttachBox(props: {
 function ViewerBox(props: {
   rec: ReturnType<typeof recommendViewers>; body: Body | null; picked: Set<string>; autoBody: boolean;
   onToggle: (key: string) => void;
+  vgroups: VGroups; pickedGroups: Set<string>; onToggleGroup: (id: string) => void;
 }) {
-  const { rec, body } = props;
+  const { rec, body, vgroups } = props;
   const status = !props.autoBody ? '제목·첨부만 봤어요'
     : !body || body.state === 'reading' ? '본문 확인 중…'
     : body.state === 'failed' ? (body.message || '본문을 읽지 못해 제목·첨부만 봤어요.')
@@ -1228,6 +1249,29 @@ function ViewerBox(props: {
         <span class="label">공람 추천{gradeText ? ' · ' + gradeText : ''}</span>
         <span class={'small ' + (body?.state === 'failed' ? 'err' : 'muted')}>{status}</span>
       </div>
+      {vgroups.state === 'ok' && vgroups.groups.length > 0 ? (
+        <>
+          <div class="label small">공람그룹</div>
+          <ul class="vlist">
+            {vgroups.groups.map((g) => (
+              <li>
+                <label class="inline">
+                  <input type="checkbox" checked={props.pickedGroups.has(g.id)} onChange={() => props.onToggleGroup(g.id)} />
+                  <span>{g.name}</span>
+                </label>
+                {props.pickedGroups.has(g.id) && groupGrade(g.name) !== null && (
+                  <span class="chips inline-chips"><span class="chip">{groupGrade(g.name)}학년 공문</span></span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : vgroups.state === 'reading' ? (
+        <p class="muted small">공람그룹 목록을 읽는 중이에요…</p>
+      ) : vgroups.state === 'failed' ? (
+        <p class="muted small">공람그룹 목록을 읽지 못했어요. 다음 공문을 열 때 다시 읽어요.</p>
+      ) : null}
+      {(vgroups.state === 'ok' && vgroups.groups.length > 0) && rec.candidates.length > 0 && <div class="label small">선생님</div>}
       {rec.candidates.length === 0 ? (
         <p class="muted small">공람할 학년이나 명단을 찾지 못했어요.</p>
       ) : (
@@ -1244,7 +1288,7 @@ function ViewerBox(props: {
         </ul>
       )}
       {rec.allGrades && <p class="muted small">전 학년 대상이라 학년 선생님은 체크하지 않았어요. 필요하면 골라 주세요.</p>}
-      <p class="muted small">공람 자동 지정은 공람지정 창 점검 뒤에 붙일 예정이에요. 지금은 추천만 보여 드려요.</p>
+      <p class="muted small">공람 자동 지정은 아직 준비 중이에요. 고른 그룹·선생님은 지정 뒤에 정리해서 보여 드려요.</p>
     </div>
   );
 }

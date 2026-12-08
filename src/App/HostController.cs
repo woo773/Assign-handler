@@ -45,6 +45,9 @@ namespace GongmunHelper.App
         private object _activeBody;   // 본문은 메모리에만 (UI가 다시 읽힐 때 재전송용)
         private bool _bodyBusy;
         private bool _running;
+        /// <summary>공람그룹 목록 (공람지정 창에서 한 번 읽어 프로그램이 켜져 있는 동안만 쓴다. 저장하지 않음)</summary>
+        private object _viewerGroups;
+        private int _viewerGroupTries;
 
         private int _moveQueued;
         private NativeUi.WinEventDelegate _fgProc;
@@ -646,29 +649,53 @@ namespace GongmunHelper.App
             Log.Info("app.doc_read", (int)info.ElapsedMs, info.Missing.Count, receipt);
 
             bool readBody = _data.Settings.AutoBody;
+            // 공람그룹 목록: 프로그램을 켠 뒤 아직 못 읽었으면 이 공문 창의 공람지정 창에서 한 번 읽는다 (결재대기 카드만)
+            bool readGroups = !receipt && _sel.CnrsAppn != null;
             _ui.Invoke(new Action(() =>
             {
-                if (_active != hwnd) { readBody = false; return; }
+                if (_active != hwnd) { readBody = false; readGroups = false; return; }
                 _activeDoc = dto;
                 _activeBody = null;
                 _panel.Post(new { type = "doc", cardId = id, info = dto });
+                readGroups = readGroups && _viewerGroups == null && _viewerGroupTries < 3 && !_running;
                 if (readBody && !_running) { _bodyBusy = true; _panel.Post(new { type = "doc:body", cardId = id, state = "reading" }); }
                 else readBody = false;
+                if (readGroups) { _bodyBusy = true; _viewerGroupTries++; _panel.Post(new { type = "vgroups", state = "reading" }); }
             }));
-            if (!readBody) return;
+            if (!readBody && !readGroups) return;
 
             // 본문 읽기 ([본문복사] → 클립보드 → 복원). 이 스레드(STA)에서 한다.
-            BodyResult body;
-            try { body = new BodyReader(_sel, new WxsWindows(_sel), _rules).Read(card); }
-            catch (Exception) { body = new BodyResult { Ok = false, FailCode = "body.error", UserMessage = "본문을 읽지 못했어요." }; }
+            if (readBody)
+            {
+                BodyResult body;
+                try { body = new BodyReader(_sel, new WxsWindows(_sel), _rules).Read(card); }
+                catch (Exception) { body = new BodyResult { Ok = false, FailCode = "body.error", UserMessage = "본문을 읽지 못했어요." }; }
+                _ui.Invoke(new Action(() =>
+                {
+                    if (!readGroups) _bodyBusy = false;
+                    if (_active != hwnd) { readGroups = false; _bodyBusy = false; return; }
+                    _activeBody = new { type = "doc:body", cardId = id, state = body.Ok ? "ok" : "failed", text = body.Ok ? body.Text : null, message = body.UserMessage };
+                    _panel.Post(_activeBody);
+                    if (!body.ClipboardRestored)
+                        _panel.Post(new { type = "error", message = "본문을 읽은 뒤 원래 클립보드 내용을 되돌리지 못했어요. 복사해 둔 내용이 있었다면 다시 복사해 주세요." });
+                }));
+            }
+            if (!readGroups) { _ui.BeginInvoke(new Action(() => { if (_viewerGroups == null) _panel.Post(new { type = "vgroups", state = "none" }); })); return; }
+
+            // 공람그룹 읽기 ([공람지정] → 공람지정 창 → 그룹 이름만 읽고 [닫기]). 이 스레드(STA)에서 한다.
+            List<ViewerGroup> groups = null;
+            try
+            {
+                var wins = new WxsWindows(_sel);
+                if (card.IsAlive) groups = new ViewerGroupReader(_sel, wins, new AlertGuard(wins, _rules)).Read(card);
+            }
+            catch (Exception) { Log.Warn("vgroup.error"); }
             _ui.BeginInvoke(new Action(() =>
             {
                 _bodyBusy = false;
-                if (_active != hwnd) return;
-                _activeBody = new { type = "doc:body", cardId = id, state = body.Ok ? "ok" : "failed", text = body.Ok ? body.Text : null, message = body.UserMessage };
-                _panel.Post(_activeBody);
-                if (!body.ClipboardRestored)
-                    _panel.Post(new { type = "error", message = "본문을 읽은 뒤 원래 클립보드 내용을 되돌리지 못했어요. 복사해 둔 내용이 있었다면 다시 복사해 주세요." });
+                if (groups != null && groups.Count > 0)
+                    _viewerGroups = new { type = "vgroups", state = "ok", groups = groups.Select(g => new { id = g.Id, name = g.Name, tree = g.Tree }).ToList() };
+                _panel.Post(_viewerGroups ?? new { type = "vgroups", state = "failed" });
             }));
         }
 
@@ -809,6 +836,7 @@ namespace GongmunHelper.App
             _panel.ClearPending();
             _panel.Post(new { type = "init", version = Version, demo = _demo, staff = _data.Staff, history = _data.History, settings = _data.Settings, dict = _deptDict, duty = _dutyDict, taskCards = _data.TaskCards, taskCardOn = _demo || _sel.TaskCard != null, tkCache = _demo ? null : _data.LoadTaskCardList() });
             PostCertState();
+            if (_viewerGroups != null) _panel.Post(_viewerGroups);
             if (_tkList != null) _panel.Post(_tkList);
             if (_updState != null) _panel.Post(_updState);
             if (_demo) _panel.Post(new { type = "list", page = _data.Settings.Role == "vp" ? "sanctn" : "receipt", state = "ok", rows = Demo.ListRows(_data.Settings.Role == "vp") });
@@ -833,7 +861,7 @@ namespace GongmunHelper.App
             if (_bodyBusy)
             {
                 // 본문복사 알림과 결재선 지정이 겹치면 지정이 멈추므로 기다린다
-                _panel.Post(new { type = "error", message = "본문을 읽는 중이에요. 잠시 뒤 다시 눌러 주세요." });
+                _panel.Post(new { type = "error", message = "본문·공람그룹을 읽는 중이에요. 잠시 뒤 다시 눌러 주세요." });
                 return;
             }
             string cardId = (string)m["cardId"];

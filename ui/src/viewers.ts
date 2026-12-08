@@ -81,6 +81,25 @@ export function namesInText(text: string, staff: Staff[]): Staff[] {
   return found.filter((s) => (counts.get(s.name) ?? 0) >= 1);
 }
 
+/** 공람지정 창의 공람그룹 (프로그램 실행 중 한 번 읽어 둔 것) */
+export interface ViewerGroup {
+  id: string;
+  name: string;
+  tree: string;
+}
+
+/** 공람그룹 중 처음부터 체크해 둘 것: 공문에 나온 학년 그룹 ('(2026)목원초(5학년)'). 전 학년이면 체크하지 않음. */
+export function groupGrade(name: string): number | null {
+  const m = /(?<!\d)([1-6])\s*학년(?!도)/.exec(name || '');
+  return m ? Number(m[1]) : null;
+}
+
+export function pickGroups(groups: ViewerGroup[], rec: Pick<ViewerRecommendation, 'grades' | 'allGrades'>): Set<string> {
+  if (rec.allGrades || rec.grades.length === 0) return new Set();
+  const want = new Set(rec.grades);
+  return new Set(groups.filter((g) => { const n = groupGrade(g.name); return n !== null && want.has(n); }).map((g) => g.id));
+}
+
 export function recommendViewers(
   doc: { title: string; attachments: string[] },
   body: string | null,
