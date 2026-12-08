@@ -4,6 +4,8 @@ import type { StepInfo, TaskCard, TaskCardRecord } from './types.ts';
 
 /** 과제카드 편철 상태 (공문 창마다) */
 export type TaskCardState =
+  /** 본인 접수: 내가 업무관리자로 들어와 있으면 결재경로에서 업무담당자로 바꾸는 중 (확인부터) */
+  | { status: 'role'; cardId: string; label?: string; mode?: 'save' | 'direct' }
   /** 본인 접수 '저장 후 편철': 과제카드 창을 띄우기 전에 💾 PC저장을 기다리는 중 */
   | { status: 'saving'; cardId: string; message?: string }
   | { status: 'reading'; cardId: string }
@@ -46,13 +48,19 @@ export function TaskCardBox(props: {
     <section class="tkbox" aria-label="과제카드">
       <div class="tkhead">
         <b>과제카드 편철</b>
-        {tk.status !== 'running' && <button class="link" onClick={props.onClose}>닫기</button>}
+        {tk.status !== 'running' && tk.status !== 'role' && <button class="link" onClick={props.onClose}>닫기</button>}
       </div>
       {tk.status === 'saving' && (
         <div class="finish">
           <p class="muted" role="status">💾 {tk.message || 'PC저장 창을 여는 중이에요…'}</p>
           <p class="muted small">저장을 마치고 저장 창이 모두 닫히면 과제카드 창을 띄워요.</p>
           <div class="actions"><button class="secondary" onClick={props.onSaveSkip}>이번엔 저장 없음</button></div>
+        </div>
+      )}
+      {tk.status === 'role' && (
+        <div class="finish">
+          <p class="muted" role="status">결재경로를 확인하고 있어요{tk.label ? ` — ${tk.label}` : '…'}</p>
+          <p class="muted small">업무관리자로 들어와 있으면 결재경로설정에서 나를 업무담당자로 바꾼 뒤 과제카드를 띄워요. 공문 창을 누르지 말고 잠시 기다려 주세요.</p>
         </div>
       )}
       {tk.status === 'reading' && <p class="muted">과제카드 창을 열고 목록을 읽고 있어요…</p>}

@@ -48,8 +48,10 @@ export interface HistoryRecord {
  *  head   부장: 실무를 많이 하고, 우리 부서 안에서만 조금 배부
  *  teacher 교사: 실무 담당. 배부하지 않고, 내 업무가 맞는지 확인
  *  clerk  주무관: 접수 공문을 처음 나누는 사람 (학교 행정실 또는 교육청 부서 서무)
+ *  officer 장학사: 교육지원청 실무 담당. 교사처럼 배부하지 않고, 내 업무가 맞는지 확인하고 접수
+ *  lead   팀장: 교감과 교사 사이. 결재하거나 본인이 접수(저장 후 편철·바로 편철). 배부하지 않음
  */
-export type Role = 'vp' | 'head' | 'teacher' | 'clerk';
+export type Role = 'vp' | 'head' | 'teacher' | 'clerk' | 'officer' | 'lead';
 
 export interface Settings {
   /** 결재경로설정 [확인]까지 자동으로 누름. 끄면 [확인] 직전에 멈추고 사람이 누른다 */
@@ -200,7 +202,8 @@ export type HostMessage =
   | { type: 'doc:reading'; cardId: string }
   | { type: 'doc'; cardId: string; info: DocInfo }
   | { type: 'doc:body'; cardId: string; state: BodyState; text?: string | null; message?: string | null }
-  | { type: 'attach:result'; cardId: string; name: string; ok: boolean; tables?: string[][][] | null; problem?: string | null; cancelled?: boolean }
+  /** pick = 자동으로 열어 읽지 못함 → 저장해 둔 파일을 직접 고를 수 있음 */
+  | { type: 'attach:result'; cardId: string; name: string; ok: boolean; tables?: string[][][] | null; problem?: string | null; cancelled?: boolean; pick?: boolean }
   | { type: 'doc:closed'; cardId: string }
   | { type: 'assign:step'; step: StepInfo }
   | { type: 'assign:done'; result: AssignDone }
@@ -212,6 +215,9 @@ export type HostMessage =
   | { type: 'show'; view: 'staff' | 'settings' | 'home' }
   | { type: 'list'; page: ListPage; state: Exclude<ListState, 'reading' | 'none'>; rows: WebRow[] }
   | { type: 'list:reading' }
+  /** 본인 접수 전 결재경로 확인: ok = 이미 업무담당자(또는 해당 없음), changed = 업무관리자 → 업무담당자로 바꿈, failed = 멈춤 */
+  | { type: 'self:prepared'; cardId: string; state: 'ok' | 'changed' | 'failed'; message?: string | null }
+  | { type: 'self:step'; cardId: string; label: string }
   /** 크롬 목록에서 체크된 줄 (크롬에서 체크를 바꿨거나, 패널 체크를 크롬에 맞춘 뒤) */
   | { type: 'list:checks'; keys: string[] }
   /** 목록에서 지정 → 공문 창이 열려 이 창에서 결재경로를 지정하기 시작함 */
@@ -231,6 +237,8 @@ export type UiMessage =
   | { type: 'staff:save'; staff: Staff[] }
   | { type: 'staff:import' }
   | { type: 'attach:open'; cardId: string; names: string[] }
+  /** 자동으로 못 읽은 첨부: 저장해 둔 파일을 직접 고르기 */
+  | { type: 'attach:pick'; cardId: string; names: string[] }
   | { type: 'settings:save'; settings: Settings }
   | { type: 'history:clear' }
   | { type: 'update:check' }
@@ -247,6 +255,8 @@ export type UiMessage =
   /** 주무관 접수대기 목록 */
   | { type: 'list:refresh' }
   | { type: 'list:open'; key: string }
+  /** 본인 접수 전: 내가 업무관리자면 결재경로에서 업무담당자로 바꿈 */
+  | { type: 'self:prepare'; cardId: string }
   /** 패널에서 체크한 줄을 크롬 목록 선택 체크박스에도 맞춤 */
   | { type: 'list:check'; items: { key: string; on: boolean }[] }
   | { type: 'list:assign'; key: string; people: LinePerson[]; record: HistoryRecord }

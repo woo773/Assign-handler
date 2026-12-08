@@ -13,30 +13,48 @@ import { staffKey, tokenize } from './recommend.ts';
 /** 배부하지 않고 내가 직접 처리한 공문의 기록 열쇠 (교감: 직접 처리·공람, 주무관: 게시·종결, 부장: 내가 처리) */
 export const SELF = '@self';
 
+/** 화면·설정에 보이는 순서 */
+export const ROLES: Role[] = ['vp', 'lead', 'head', 'teacher', 'officer', 'clerk'];
+
 export const ROLE_LABEL: Record<Role, string> = {
   vp: '교감',
+  lead: '팀장',
   head: '부장교사',
   teacher: '교사',
+  officer: '장학사',
   clerk: '주무관',
 };
 
 /** '교감으로', '교사로' (받침에 따라) */
 export const ROLE_AS: Record<Role, string> = {
   vp: '교감으로',
+  lead: '팀장으로',
   head: '부장교사로',
   teacher: '교사로',
+  officer: '장학사로',
   clerk: '주무관으로',
 };
 
 export const ROLE_DESC: Record<Role, string> = {
   vp: '공문을 부장·담당자에게 배부하거나, 직접 처리할 공문은 본인이 접수해요.',
+  lead: '배부하지 않아요. 결재대기 공문을 결재하거나, 내 업무는 본인이 접수해 과제카드에 편철해요.',
   head: '우리 부서 공문을 부서 선생님께 배부하거나, 내 업무는 본인이 접수해요.',
   teacher: '배부하지 않아요. 받은 공문이 내 업무가 맞는지 확인하고 접수해요.',
+  officer: '배부하지 않아요. 받은 공문이 내 업무가 맞는지 확인하고 접수해요.',
   clerk: '접수 공문을 처음 나눠요. 행정실 업무는 담당에게, 교무 업무는 교감에게 배부하고, 홍보물 등은 본인이 접수해 게시·종결해요.',
 };
 
-/** 이 역할이 결재선을 지정(배부)하는가. 교사는 배부하지 않고 접수만 한다 */
-export const assigns = (r: Role | '') => r !== 'teacher';
+/** 이 역할이 결재선을 지정(배부)하는가. 교사·장학사·팀장은 배부하지 않는다 */
+export const assigns = (r: Role | '') => r !== 'teacher' && r !== 'officer' && r !== 'lead';
+
+/** 배부하지 않고 '내 업무가 맞는지' 확인하고 접수하는 화면을 쓰는 역할 (교사·장학사·팀장) */
+export const checksMine = (r: Role | '') => r === 'teacher' || r === 'officer' || r === 'lead';
+
+/** 결재대기 공문을 본인 접수할 때 '저장 후 편철'·'바로 편철'을 고르는 역할 (교감·부장·팀장) */
+export const fileRole = (r: Role | '') => r === 'vp' || r === 'head' || r === 'lead';
+
+/** 교육청·교육지원청에서 쓰는 역할 (업무분장표 기본값이 부서 업무분장표) */
+export const officeRole = (r: Role | '') => r === 'officer' || r === 'lead';
 
 /** 보낸 곳의 종류: 교육청·교육지원청 / 다른 학교 / 그 밖의 기관 */
 export function senderKind(text: string): SenderKind {

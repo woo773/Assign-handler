@@ -55,7 +55,8 @@ namespace GongmunHelper.Data
         /// <summary>명단에서 '나' (UI의 staffKey). 부장·교사 역할에서 씀.</summary>
         [JsonProperty("me")] public string Me { get; set; } = "";
 
-        public static readonly string[] Roles = { "vp", "head", "teacher", "clerk" };
+        /// <summary>officer = 장학사(교사처럼 접수만), lead = 팀장(결재·본인 접수, 배부 안 함). 2026-12-08 사용자 지시</summary>
+        public static readonly string[] Roles = { "vp", "head", "teacher", "clerk", "officer", "lead" };
 
         public RosterKind Kind => OrgKind == "office" ? RosterKind.Office : RosterKind.School;
 

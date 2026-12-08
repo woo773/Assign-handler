@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { classifyRoute, isAdminStaff, poolFor, SELF, senderKind, suggestSelf } from './roles.ts';
+import { assigns, checksMine, classifyRoute, fileRole, isAdminStaff, officeRole, poolFor, SELF, senderKind, suggestSelf } from './roles.ts';
 import { staffKey } from './recommend.ts';
 import type { DutyDict, Staff } from './types.ts';
 
@@ -9,6 +9,18 @@ const duty = JSON.parse(readFileSync(new URL('../../data/duty-dictionary.json', 
 
 const S = (name: string, extra: Partial<Staff> = {}): Staff => ({
   userId: '', name, position: '교사', dept: '', duties: '', isHead: false, headId: '', ...extra,
+});
+
+test('역할: 장학사는 교사처럼, 팀장은 배부 없이 결재·본인 접수(편철)', () => {
+  assert.equal(assigns('officer'), false);
+  assert.equal(assigns('lead'), false);
+  assert.equal(assigns('vp'), true);
+  assert.equal(checksMine('officer'), true);
+  assert.equal(checksMine('lead'), true);
+  assert.equal(checksMine('head'), false);
+  assert.equal(fileRole('lead'), true);
+  assert.equal(fileRole('officer'), false);
+  assert.equal(officeRole('officer') && officeRole('lead'), true);
 });
 
 test('보낸 곳 종류', () => {

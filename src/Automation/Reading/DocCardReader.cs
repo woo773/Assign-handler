@@ -24,6 +24,25 @@ namespace GongmunHelper.Automation.Reading
         public long ElapsedMs;
     }
 
+    /// <summary>결재선 표에서 지금 처리할 차례인 줄 (처리상태 '진행')</summary>
+    public sealed class CurrentStep
+    {
+        /// <summary>처리방법 (업무관리자·업무담당자·결재 등)</summary>
+        public string Method;
+        /// <summary>처리자 '이름(가린ID)'</summary>
+        public string Person;
+        /// <summary>처리자 이름 (괄호 앞)</summary>
+        public string Name
+        {
+            get
+            {
+                string p = Person ?? "";
+                int i = p.IndexOf('(');
+                return (i > 0 ? p.Substring(0, i) : p).Trim();
+            }
+        }
+    }
+
     /// <summary>대국민공개여부 (화면에 보이는 값)</summary>
     public sealed class DisclosureInfo
     {
@@ -123,6 +142,44 @@ namespace GongmunHelper.Automation.Reading
                 if (!string.IsNullOrWhiteSpace(t)) rows.Add(Squash(t));
             }
             return rows;
+        }
+
+        /// <summary>현재 결재선 표(apprLines)의 줄마다 칸 글자 (머리글 줄 포함)</summary>
+        public List<List<string>> ApprLineCells(IePage page)
+        {
+            var rows = new List<List<string>>();
+            dynamic el = page.El(_s.Id("apprLines"));
+            if (el == null) return rows;
+            foreach (var tr in IePage.Tags(el, "TR"))
+            {
+                var cells = new List<string>();
+                foreach (var c in IePage.Tags(tr, "TH")) cells.Add(Squash(IePage.TextOf(c) ?? ""));
+                foreach (var c in IePage.Tags(tr, "TD")) cells.Add(Squash(IePage.TextOf(c) ?? ""));
+                if (cells.Count > 0) rows.Add(cells);
+            }
+            return rows;
+        }
+
+        /// <summary>
+        /// 결재선 표에서 지금 처리할 차례인 줄(처리상태 '진행')의 처리방법과 처리자. 머리글을 못 찾거나
+        /// '진행' 줄이 꼭 하나가 아니면 null.
+        /// </summary>
+        public static CurrentStep FindCurrentStep(IList<List<string>> rows)
+        {
+            if (rows == null) return null;
+            int hi = -1, method = -1, who = -1, state = -1;
+            for (int r = 0; r < rows.Count && hi < 0; r++)
+            {
+                method = rows[r].FindIndex(x => x == "처리방법");
+                who = rows[r].FindIndex(x => x == "처리자");
+                state = rows[r].FindIndex(x => x == "처리상태");
+                if (method >= 0 && who >= 0 && state >= 0) hi = r;
+            }
+            if (hi < 0) return null;
+            int need = Math.Max(method, Math.Max(who, state));
+            var now = rows.Skip(hi + 1).Where(c => c.Count > need && c[state] == "진행").ToList();
+            if (now.Count != 1) return null;
+            return new CurrentStep { Method = now[0][method], Person = now[0][who] };
         }
 
         /// <summary>

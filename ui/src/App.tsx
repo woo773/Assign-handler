@@ -15,7 +15,7 @@ import { HeadToggle, ReceiptList, type BatchItem } from './ReceiptList.tsx';
 import { StaffEditor } from './StaffEditor.tsx';
 import { recommendViewers } from './viewers.ts';
 import { analyzeTables, likelyListAttachments, type AttachHit, type AttachmentCandidate } from './attachments.ts';
-import { assigns, findMe, isAdminStaff, isVp, ROLE_AS, ROLE_DESC, ROLE_LABEL, SELF } from './roles.ts';
+import { assigns, checksMine, fileRole, findMe, isAdminStaff, isVp, officeRole, ROLE_AS, ROLE_DESC, ROLE_LABEL, ROLES, SELF } from './roles.ts';
 import { RegisterImport } from './RegisterImport.tsx';
 import { TaskCardBar, TaskCardBox, type FinishState, type TaskCardState } from './TaskCardBox.tsx';
 import { batchTitles, cardFromShown, titleWords } from './taskcard.ts';
@@ -37,7 +37,7 @@ interface Body { cardId: string; state: BodyState; text: string | null; message:
 interface AttachState {
   cardId: string;
   status: 'ask' | 'opening' | 'declined' | 'done';
-  files: { name: string; ok: boolean; problem: string | null; tables: string[][][] }[];
+  files: { name: string; ok: boolean; problem: string | null; tables: string[][][]; pick?: boolean }[];
 }
 
 const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'save', autoFinish: false, orgName: '', role: '', me: '' };
@@ -196,13 +196,26 @@ export function App() {
    */
   const startSelf = (cardId: string, receipt: boolean, mode?: SelfMode) => {
     const st = settingsRef.current;
-    if ((mode ?? st.tkSave) === 'save' && !receipt && (st.role === 'vp' || st.role === 'head')) {
+    // 결재대기 공문: 먼저 결재경로에서 내가 업무관리자면 업무담당자로 바꾼다 (본체가 self:prepared로 알려 주면 이어 감)
+    if (!receipt && st.role !== 'clerk') {
+      setTk({ status: 'role', cardId, mode });
+      send({ type: 'self:prepare', cardId });
+      return;
+    }
+    afterRole(cardId, receipt, mode);
+  };
+  /** 본인 접수: (업무담당자가 된 뒤) 💾 PC저장 또는 바로 과제카드 */
+  const afterRole = (cardId: string, receipt: boolean, mode?: SelfMode) => {
+    const st = settingsRef.current;
+    if ((mode ?? st.tkSave) === 'save' && !receipt && fileRole(st.role)) {
       setTk({ status: 'saving', cardId });
       send({ type: 'doc:savepc', cardId });
     } else {
       showTaskCards(cardId, false);
     }
   };
+  const afterRoleRef = useRef(afterRole);
+  afterRoleRef.current = afterRole;
   /** 저장해 둔 과제카드 목록 (창을 열지 않고 바로 추천) */
   const tkCacheRef = useRef<TaskCardCache | null>(null);
   /**
@@ -243,6 +256,14 @@ export function App() {
           break;
         case 'list': setListRows(m.rows); listRowsRef.current = m.rows; setListState(m.state); setListPage(m.page); seqOpenRef.current(m.rows, m.state, m.page); break;
         case 'list:reading': setListState('reading'); break;
+        case 'self:step': setTk((t) => (t && t.status === 'role' && t.cardId === m.cardId ? { ...t, label: m.label } : t)); break;
+        case 'self:prepared': {
+          const t = tkRef.current;
+          if (!t || t.status !== 'role' || t.cardId !== m.cardId) break;
+          if (m.state === 'failed') setTk({ status: 'failed', cardId: m.cardId, message: m.message || '업무담당자로 바꾸지 못했어요.' });
+          else afterRoleRef.current(m.cardId, false, t.mode);
+          break;
+        }
         case 'list:checks': { const on = new Set(m.keys); applyChecks((r) => on.has(r.key)); break; }
         case 'list:opened': setPhase((p) => (p.kind === 'running' ? { ...p, cardId: m.cardId } : p)); break;
         case 'doc:reading':
@@ -276,7 +297,9 @@ export function App() {
           setAttach((a) => {
             if (!a || a.cardId !== m.cardId) return a;
             if (m.cancelled) return { ...a, status: a.files.length ? 'done' : 'ask' };
-            return { ...a, status: 'done', files: [...a.files.filter((f) => f.name !== m.name), { name: m.name, ok: m.ok, problem: m.problem ?? null, tables: m.tables ?? [] }] };
+            // 직접 고른 파일을 읽었으면 '고르기' 버튼은 거둔다
+            const rest = a.files.filter((f) => f.name !== m.name).map((f) => (m.ok && f.pick ? { ...f, pick: false } : f));
+            return { ...a, status: 'done', files: [...rest, { name: m.name, ok: m.ok, problem: m.problem ?? null, tables: m.tables ?? [], pick: !!m.pick }] };
           });
           break;
         case 'doc:closed':
@@ -418,7 +441,7 @@ export function App() {
         </div>
         <nav class="tabs" role="tablist">
           <button role="tab" aria-selected={view === 'home'} onClick={() => setView(settings.role ? 'home' : 'setup')}>
-            {settings.role === 'teacher' ? '공문' : '배부'}
+            {checksMine(settings.role) ? '공문' : '배부'}
           </button>
           <button role="tab" aria-selected={view === 'staff'} onClick={() => setView('staff')}>담당자</button>
           <button role="tab" aria-selected={view === 'settings'} onClick={() => setView('settings')}>설정</button>
@@ -503,6 +526,7 @@ export function App() {
             }}
             onAttachOpen={(cardId, names) => { setAttach({ cardId, status: 'opening', files: [] }); send({ type: 'attach:open', cardId, names }); }}
             onAttachDecline={(cardId) => setAttach({ cardId, status: 'declined', files: [] })}
+            onAttachPick={(cardId, names) => send({ type: 'attach:pick', cardId, names })}
             onAssign={(cardId, people, record, summary, viewers) => {
               pendingSummary.current = summary;
               pendingViewers.current = viewers;
@@ -581,6 +605,7 @@ function Home(props: {
   attach: AttachState | null;
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
+  onAttachPick: (cardId: string, names: string[]) => void;
   onAssign: (cardId: string, people: LinePerson[], record: HistoryRecord, summary: string, viewers: string[]) => void;
   onSelf: (record: HistoryRecord, mode?: SelfMode) => void;
   onRetry: () => void;
@@ -616,7 +641,7 @@ function Home(props: {
       );
     }
     // 교사: 결재대기 목록을 읽었으면 [열기]와 [하나씩 차례로 열면서 처리하기]만
-    if (props.settings.role === 'teacher' && props.list.rows.length > 0) {
+    if (checksMine(props.settings.role) && props.list.rows.length > 0) {
       return (
         <ReceiptList rows={props.list.rows} state={props.list.state} page="sanctn" staff={props.staff} history={props.history}
           settings={props.settings} dict={props.dict} duty={props.duty} simple
@@ -638,7 +663,7 @@ function Idle(props: { staff: Staff[]; history: HistoryRecord[]; settings: Setti
   const role = settings.role || 'vp';
   const me = findMe(staff, settings.me);
   const learned = props.history.filter((h) => h.src === 'register').length;
-  const needMe = (role === 'head' || role === 'teacher') && !me;
+  const needMe = (role === 'head' || checksMine(role)) && !me;
   const needVp = role === 'clerk' && settings.orgKind === 'school' && staff.length > 0 && !staff.some(isVp);
   const todo = [
     staff.length === 0 && { text: '업무분장표를 불러와 담당자 명단을 만들어요.', act: '담당자 등록하기', go: props.goStaff },
@@ -650,7 +675,7 @@ function Idle(props: { staff: Staff[]; history: HistoryRecord[]; settings: Setti
   return (
     <section class="empty">
       <div class="empty-mark" aria-hidden="true">📄</div>
-      <h2>{role === 'teacher' ? '공문을 열면 내 업무인지 알려 드려요' : '공문을 열면 담당자를 추천해요'}</h2>
+      <h2>{checksMine(role) ? '공문을 열면 내 업무인지 알려 드려요' : '공문을 열면 담당자를 추천해요'}</h2>
       <p>에듀파인에서 접수 공문 제목을 누르면 이 패널이 문서관리카드 옆에 나타나요.</p>
       {todo.length > 0 && (
         <div class="card todo">
@@ -689,6 +714,7 @@ function Recommend(props: {
   attach: AttachState | null;
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
+  onAttachPick: (cardId: string, names: string[]) => void;
   onAssign: (cardId: string, people: LinePerson[], record: HistoryRecord, summary: string, viewers: string[]) => void;
   onSelf: (record: HistoryRecord, mode?: SelfMode) => void;
   goStaff: () => void;
@@ -697,7 +723,7 @@ function Recommend(props: {
 }) {
   const { info, staff, history, settings, duty } = props;
   /** 교감·부장 결재대기 공문: 본인 접수 대신 '저장 후 편철'·'바로 편철' 버튼 */
-  const canFile = (settings.role === 'vp' || settings.role === 'head') && !info.receipt;
+  const canFile = fileRole(settings.role) && !info.receipt;
 
   const attach = props.attach && props.attach.cardId === props.cardId ? props.attach : null;
   const likely = useMemo(() => likelyListAttachments(info.attachments), [info]);
@@ -791,7 +817,7 @@ function Recommend(props: {
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if (e.key === 'Enter' && canAssign) { e.preventDefault(); assign(); }
       const n = Number(e.key);
-      if (role !== 'teacher' && n >= 1 && n <= choices.length) setHandlerId(choices[n - 1].key);
+      if (!checksMine(role) && n >= 1 && n <= choices.length) setHandlerId(choices[n - 1].key);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -838,7 +864,7 @@ function Recommend(props: {
         </div>
       )}
 
-      {role !== 'teacher' && (
+      {!checksMine(role) && (
         <div class={`conf conf-${rec.confidence}`}>
           <span class="dot" aria-hidden="true" />{CONF_TEXT[rec.confidence]}
         </div>
@@ -848,9 +874,11 @@ function Recommend(props: {
         <div class="banner warn">
           담당자 명단이 비어 있어요. <button class="link" onClick={props.goStaff}>담당자 등록하기</button>
         </div>
-      ) : role === 'teacher' ? (
+      ) : checksMine(role) ? (
         <TeacherCheck rec={rec} me={me} meKey={meKey} goSettings={props.goSettings}
-          done={!!selfDone} onReceive={() => keepSelf(meKey, '내 업무로')}>
+          done={!!selfDone} onReceive={() => keepSelf(meKey, '내 업무로')}
+          // 팀장: 결재대기 공문은 '저장 후 편철'·'바로 편철'로 본인 접수 (결재는 사용자가 직접)
+          file={canFile ? (primary) => fileButtons(meKey, primary) : undefined}>
           <ViewerBox rec={viewers} body={body} picked={picked} autoBody={settings.autoBody}
             onToggle={(k) => { const n = new Set(picked); if (n.has(k)) n.delete(k); else n.add(k); setPicked(n); }} />
         </TeacherCheck>
@@ -923,7 +951,8 @@ function Recommend(props: {
           {likely.length > 0 && (
             <AttachBox likely={likely} attach={attach} hits={attachHits} orgNameSet={!!settings.orgName}
               onOpen={(names) => props.onAttachOpen(props.cardId, names)}
-              onDecline={() => props.onAttachDecline(props.cardId)} />
+              onDecline={() => props.onAttachDecline(props.cardId)}
+              onPick={(names) => props.onAttachPick(props.cardId, names)} />
           )}
 
           <ViewerBox rec={viewers} body={body} picked={picked} autoBody={settings.autoBody}
@@ -969,13 +998,17 @@ function TeacherCheck(props: {
   rec: ReturnType<typeof recommend>; me: Staff | null; meKey: string; goSettings: () => void;
   /** 배부하지 않고 내 업무로 접수 (기록만 남김. 에듀파인 [접수]는 사용자가 직접 누름) */
   done: boolean; onReceive: () => void; children: ComponentChildren;
+  /** 팀장: [내 업무로 접수] 대신 '저장 후 편철'·'바로 편철' 버튼 (primary = 내 업무가 유력) */
+  file?: (primary: boolean) => ComponentChildren;
 }) {
   const { rec, me, meKey } = props;
   const rank = rec.candidates.findIndex((c) => c.key === meKey);
   const top = rec.candidates[0] ?? null;
   const receive = me && (
     <div class="row">
-      <button class={rank === 0 ? 'primary' : 'secondary'} disabled={props.done} onClick={props.onReceive}>내 업무로 접수할게요</button>
+      {props.file
+        ? props.file(rank === 0)
+        : <button class={rank === 0 ? 'primary' : 'secondary'} disabled={props.done} onClick={props.onReceive}>내 업무로 접수할게요</button>}
       <span class="muted small">비슷한 공문이 오면 내 업무로 알려 드려요.</span>
     </div>
   );
@@ -1111,6 +1144,8 @@ function Stopped({ stop, canRetry, onRetry, staff, fixId }: {
 function AttachBox(props: {
   likely: AttachmentCandidate[]; attach: AttachState | null; hits: AttachHit[]; orgNameSet: boolean;
   onOpen: (names: string[]) => void; onDecline: () => void;
+  /** 자동으로 못 읽은 첨부를 저장해 둔 파일에서 직접 고르기 */
+  onPick: (names: string[]) => void;
 }) {
   const readable = props.likely.filter((a) => a.readable);
   const [chosen, setChosen] = useState<Set<string>>(new Set(readable.map((a) => a.fileName)));
@@ -1145,13 +1180,21 @@ function AttachBox(props: {
           </div>
         </>
       )}
-      {status === 'opening' && <p class="muted small">첨부를 여는 중이에요. 저장해 둔 첨부 파일을 골라 주세요. (자동으로 여는 기능은 첨부 칸 점검 뒤에 켜져요)</p>}
+      {status === 'opening' && <p class="muted small" role="status">공문 창에서 첨부를 체크하고 [파일읽기]로 여는 중이에요. 열린 파일을 찾아 명단을 읽어요…</p>}
       {status === 'declined' && <p class="muted small">첨부는 열지 않았어요.</p>}
       {status === 'done' && (
         <div class="small">
           {(props.attach?.files ?? []).map((f) => (
             <p class={f.ok ? '' : 'err'}>{f.name}: {f.ok ? '읽었어요' : f.problem}</p>
           ))}
+          {(props.attach?.files ?? []).some((f) => f.pick) && (
+            <div class="row">
+              <button class="secondary sm" onClick={() => props.onPick((props.attach?.files ?? []).filter((f) => f.pick).map((f) => f.name))}>
+                저장해 둔 파일 고르기
+              </button>
+              <span class="muted small">첨부를 PC에 저장해 두셨다면 직접 골라 읽을 수 있어요.</span>
+            </div>
+          )}
           {props.hits.length > 0
             ? <p>명단에서 {props.hits.length}명을 찾았어요: {props.hits.map((h) => h.staff.name + (h.selected ? '(선정)' : '')).join(', ')}
                 {props.hits.length === 1 ? ' → 담당자로 추천했어요.' : ' → 담당자 후보와 공람에 반영했어요.'}</p>
@@ -1209,7 +1252,7 @@ function ViewerBox(props: {
 function Setup(props: { settings: Settings; onSave: (s: Settings) => void }) {
   const [role, setRole] = useState<Role | ''>(props.settings.role);
   const [office, setOffice] = useState(props.settings.orgKind === 'office');
-  const roles: Role[] = ['vp', 'head', 'teacher', 'clerk'];
+  const roles = ROLES;
   return (
     <section class="setup">
       <h2>어떤 역할로 쓰시나요?</h2>
@@ -1236,7 +1279,8 @@ function Setup(props: { settings: Settings; onSave: (s: Settings) => void }) {
       )}
       <div class="row">
         <button class="primary" disabled={!role} onClick={() => role && props.onSave({
-          ...props.settings, role, orgKind: role === 'clerk' && office ? 'office' : 'school',
+          // 장학사·팀장은 교육지원청 부서 업무분장표로 배운다
+          ...props.settings, role, orgKind: (role === 'clerk' && office) || officeRole(role) ? 'office' : 'school',
         })}>시작하기</button>
       </div>
     </section>
@@ -1264,8 +1308,12 @@ function SettingsView(props: {
       <h2>설정</h2>
       <fieldset class="kind">
         <legend>내 역할</legend>
-        {(['vp', 'head', 'teacher', 'clerk'] as Role[]).map((r) => (
-          <label class="inline"><input type="radio" name="role" checked={s.role === r} onChange={() => setS({ ...s, role: r })} /> {ROLE_LABEL[r]}</label>
+        {ROLES.map((r) => (
+          <label class="inline"><input type="radio" name="role" checked={s.role === r} onChange={() => setS({
+            ...s, role: r,
+            // 장학사·팀장으로 바꾸면 업무분장표도 교육지원청 부서로 (아래에서 다시 바꿀 수 있음)
+            orgKind: officeRole(r) && !officeRole(s.role) ? 'office' : s.orgKind,
+          })} /> {ROLE_LABEL[r]}</label>
         ))}
         <small class="muted">{ROLE_DESC[role]}</small>
       </fieldset>
@@ -1278,7 +1326,7 @@ function SettingsView(props: {
         <small class="muted" style={{ display: 'block' }}>
           {props.staff.length === 0
             ? <>명단이 비어 있어요. <button class="link" onClick={props.goStaff}>담당자 등록하기</button></>
-            : role === 'head' ? '우리 부서 선생님 중에서 추천해요.' : role === 'teacher' ? '공문이 내 업무가 맞는지 알려 드려요.' : '교감은 추천 후보에서 나를 빼요.'}
+            : role === 'head' ? '우리 부서 선생님 중에서 추천해요.' : checksMine(role) ? '공문이 내 업무가 맞는지 알려 드려요.' : '교감은 추천 후보에서 나를 빼요.'}
         </small>
       </label>
       <label class="field">

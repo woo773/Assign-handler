@@ -236,6 +236,35 @@ namespace GongmunHelper.Automation.Tests
         }
 
         [Fact]
+        public void 결재선_표에서_진행_줄의_처리방법과_처리자를_읽는다()
+        {
+            var rows = new System.Collections.Generic.List<System.Collections.Generic.List<string>>
+            {
+                new System.Collections.Generic.List<string> { "순번", "처리방법", "직위(직급)", "처리자", "처리상태", "처리일시", "의견" },
+                new System.Collections.Generic.List<string> { "2", "업무관리자", "교감", "김하늘(demo****)", "진행", "", "" },
+                new System.Collections.Generic.List<string> { "1", "접수", "주무관", "이바다(demo****)", "완료", "2026-12-07 08:59", "" },
+            };
+            var s = GongmunHelper.Automation.Reading.DocCardReader.FindCurrentStep(rows);
+            Assert.NotNull(s);
+            Assert.Equal("업무관리자", s.Method);
+            Assert.Equal("김하늘", s.Name);
+
+            rows[1][4] = "완료";   // 진행 줄이 없으면 모름
+            Assert.Null(GongmunHelper.Automation.Reading.DocCardReader.FindCurrentStep(rows));
+        }
+
+        [Fact]
+        public void 내려받은_첨부_파일_이름_맞추기()
+        {
+            const string want = "[서식 17] 현원 증감 현황 및 해당자 명단.xlsx";
+            Assert.True(GongmunHelper.Automation.Reading.AttachmentOpener.SameFile("[서식 17] 현원 증감 현황 및 해당자 명단.xlsx", want));
+            Assert.True(GongmunHelper.Automation.Reading.AttachmentOpener.SameFile("[서식_17]_현원_증감_현황_및_해당자_명단.xlsx", want));
+            Assert.True(GongmunHelper.Automation.Reading.AttachmentOpener.SameFile("[서식 17] 현원 증감 현황 및 해당자 명단 (1).xlsx", want));
+            Assert.False(GongmunHelper.Automation.Reading.AttachmentOpener.SameFile("[서식 18] 현원증감현황 해당자 인적사항.xlsx", want));
+            Assert.False(GongmunHelper.Automation.Reading.AttachmentOpener.SameFile("[서식 17] 현원 증감 현황 및 해당자 명단.hwpx", want));
+        }
+
+        [Fact]
         public void 담당자가_마지막이_아니면_오류()
         {
             var plan = new ApprovalLinePlan();

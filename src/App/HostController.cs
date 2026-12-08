@@ -359,7 +359,8 @@ namespace GongmunHelper.App
         /// <summary>역할별 목록 화면: 주무관 = receipt(접수대기), 교감·부장·교사 = sanctn(결재대기). 교사는 [열기]·차례로 열기만 (지정 없음)</summary>
         private string ListPageKey =>
             _data.Settings.Role == "clerk" ? "receipt"
-            : _data.Settings.Role == "vp" || _data.Settings.Role == "head" || _data.Settings.Role == "teacher" ? "sanctn" : null;
+            : _data.Settings.Role == "vp" || _data.Settings.Role == "head" || _data.Settings.Role == "teacher"
+              || _data.Settings.Role == "officer" || _data.Settings.Role == "lead" ? "sanctn" : null;
 
         /// <summary>목록에서 배부하는 역할이고 그 목록 설정이 있는가</summary>
         private bool ListMode => !_demo && _web != null && _web.Page(ListPageKey) != null;
@@ -495,7 +496,8 @@ namespace GongmunHelper.App
         {
             if (_running || _pendingOpen != null) return;
             if (!ListMode && !_demo) return;
-            if (_data.Settings.Role == "teacher") return;   // 교사는 목록에서 지정하지 않는다 (열기만)
+            // 교사·장학사·팀장은 배부하지 않는다 (목록에서는 열기만)
+            if (_data.Settings.Role == "teacher" || _data.Settings.Role == "officer" || _data.Settings.Role == "lead") return;
             var row = _demo ? new WebRow { Title = "", DocNo = "" } : RowOf(m);
             if (row == null) { _panel.Post(new { type = "error", message = "목록이 바뀌었어요. 목록을 새로 읽어 주세요." }); return; }
             var plan = BuildPlan(m);
@@ -753,10 +755,14 @@ namespace GongmunHelper.App
                     case "register:open": OpenRegister(); break;
                     case "staff:import": ImportRoster(); break;
                     case "attach:open": OpenAttachments(m); break;
+                    case "attach:pick":
+                        PickAttachments((string)m["cardId"], (m["names"] as JArray ?? new JArray()).Select(x => (string)x).Where(x => !string.IsNullOrWhiteSpace(x)).ToList());
+                        break;
                     case "panel:hide": HidePanelByUser(); break;
                     case "list:refresh": RefreshList(true); break;
                     case "list:open": OnListOpen(m); break;
                     case "list:check": OnListCheck(m); break;
+                    case "self:prepare": OnSelfPrepare(m); break;
                     case "list:assign": OnListAssign(m); break;
                     case "finish:read": OnFinishRead(m); break;
                     case "finish:process": OnFinishProcess(m); break;
@@ -950,6 +956,87 @@ namespace GongmunHelper.App
                 Log.Error("app.assign_unexpected");
                 _ui.BeginInvoke(new Action(() => Stopped(null, StopCode.Unexpected, "예상하지 못한 오류로 멈췄어요.", null)));
             }
+        }
+
+        /// <summary>
+        /// 본인 접수 전에: 결재대기 공문에서 내가 '업무관리자'로 들어와 있으면 결재경로설정에서 나를 '업무담당자'로 바꾸고
+        /// [확인]까지 누른다 (업무관리자는 과제카드 돋보기가 꺼져 있어 편철할 수 없다. 2026-12-08 사용자 지시).
+        /// 다른 사람은 넣거나 빼지 않는다. 끝나면 self:prepared(ok/changed/failed)를 보낸다.
+        /// </summary>
+        private void OnSelfPrepare(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            Action<string, string> reply = (state, msg) => _panel.Post(new { type = "self:prepared", cardId, state, message = msg });
+            if (_demo || _data.Settings.Role == "clerk") { reply("ok", null); return; }
+            if (_running) { reply("failed", "다른 작업을 하는 중이에요. 잠시 뒤 다시 눌러 주세요."); return; }
+            if (cardId == null || cardId != _activeCardId || _active == IntPtr.Zero)
+            {
+                reply("failed", "공문 창이 바뀌었어요. 공문을 다시 열어 주세요.");
+                return;
+            }
+            IntPtr hwnd = _active;
+            string meKey = _data.Settings.Me ?? "";
+            _running = true;
+            var th = new Thread(() =>
+            {
+                string state = "ok", msg = null;
+                try
+                {
+                    var wins = new WxsWindows(_sel);
+                    var card = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == hwnd);
+                    if (card == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못했어요.");
+                    if (_sel.DocCard.IsReceiptUrl(card.Page.Url)) { state = "ok"; return; }   // 접수 전 공문은 해당 없음
+                    var reader = new DocCardReader(_sel);
+                    var step = DocCardReader.FindCurrentStep(reader.ApprLineCells(card.Page));
+                    string manager = _sel.ReportCours.Option("chargeManager"), handler = _sel.ReportCours.Option("chargeHandler");
+                    if (step == null || step.Method != manager) { state = "ok"; return; }   // 업무관리자가 아니면 그대로
+
+                    // 나: 결재선의 처리자 이름. 명단의 '나'와 이름이 같으면 그 사용자ID로, 아니면 명단에서 이름이 하나뿐인 사람, 그래도 없으면 이름 검색
+                    string name = step.Name;
+                    var me = _data.Staff.FirstOrDefault(x => AppData.KeyOf(x) == meKey && x.Name == name)
+                             ?? (_data.Staff.Count(x => x.Name == name) == 1 ? _data.Staff.First(x => x.Name == name) : null);
+                    var plan = new ApprovalLinePlan { StopBeforeConfirm = false };
+                    plan.People.Add(new LinePerson
+                    {
+                        UserId = (me?.UserId ?? "").Trim(), SearchName = name, Role = LineRole.Handler,
+                        StaffKey = me != null ? AppData.KeyOf(me) : "",
+                    });
+                    Log.Info("self.to_handler_start");
+                    var guard = new AlertGuard(wins, _rules);
+                    var sc = new ApprovalLineScenario(_sel, wins, guard);
+                    sc.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "self:step", cardId, label = e.Step.Label })));
+                    var r = sc.Run(card, plan);
+                    if (!r.Applied) throw new StopException(StopCode.VerifyTimeout, "결재경로가 반영되지 않았어요.");
+                    // 사후 검증: 이제 내 차례 줄이 업무담당자인가
+                    bool ok = Waiter.Until(() =>
+                    {
+                        var now = DocCardReader.FindCurrentStep(reader.ApprLineCells(card.Page));
+                        return now != null && now.Method == handler;
+                    }, 5000, 200);
+                    if (!ok) throw new StopException(StopCode.VerifyTimeout, "결재경로에서 업무담당자로 바뀌었는지 확인하지 못했어요.");
+                    Log.Info("self.to_handler_done", (int)r.ElapsedMs);
+                    state = "changed";
+                }
+                catch (StopException ex)
+                {
+                    Log.Warn("self.to_handler_stopped", ex.StepCode ?? "");
+                    state = "failed";
+                    msg = ex.UserMessage + " 결재경로설정에서 나를 업무담당자로 바꾼 뒤 과제카드를 골라 주세요.";
+                }
+                catch (Exception)
+                {
+                    Log.Error("self.to_handler_unexpected");
+                    state = "failed";
+                    msg = "업무담당자로 바꾸지 못했어요. 결재경로설정에서 나를 업무담당자로 바꾼 뒤 과제카드를 골라 주세요.";
+                }
+                finally
+                {
+                    string st = state, ms = msg;
+                    _ui.BeginInvoke(new Action(() => { _running = false; reply(st, ms); }));
+                }
+            }) { IsBackground = true, Name = "gh-self-handler" };
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start();
         }
 
         /// <summary>지금(또는 방금) 돌린 결재선 계획. 멈춘 사람의 열쇠·이름 검색으로 알아낸 ID를 꺼낼 때 씀.</summary>
@@ -1730,7 +1817,6 @@ namespace GongmunHelper.App
 
         // ── 첨부 명단 읽기 (사용자 승인 후) ─────────────────────
 
-        private readonly IAttachmentSource _attachSource = new PendingAttachmentSource();
         private const int MaxAttachCells = 30000;
 
         /// <summary>
@@ -1751,13 +1837,51 @@ namespace GongmunHelper.App
                 return;
             }
 
-            var paths = new List<KeyValuePair<string, string>>();   // (보여 줄 이름, 경로)
-            if (_attachSource.Available)
+            // 문서관리카드 첨부 칸에서 그 파일만 체크하고 [파일읽기]로 연 뒤, 열린 파일을 읽는다 (2026-12-08 사용자 지시)
+            IntPtr hwnd = _active;
+            if (_tkRunning || _saveRunning || _finishRunning || hwnd == IntPtr.Zero) { PickAttachments(cardId, names); return; }
+            RunSta("gh-attach", () =>
             {
-                // 점검 후 자동 꺼내기 구현이 붙으면 STA 작업 스레드에서 TryFetch → 읽기 → 임시 파일 삭제 순서로 바꾼다.
-                Log.Warn("app.attach_auto_not_wired");
-            }
+                string tempDir = Path.Combine(Path.GetTempPath(), "GongmunHelper", "attach");
+                foreach (var name in names)
+                {
+                    string problem = null, copy = null;
+                    List<List<string[]>> tables = null;
+                    try
+                    {
+                        var wins = new WxsWindows(_sel);
+                        var card = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == hwnd);
+                        if (card == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못했어요.");
+                        var since = DateTime.UtcNow;
+                        new AttachmentOpener(_sel).CheckAndOpen(card, name);
+                        Log.Info("attach.opened");
+                        string path = AttachmentOpener.WaitForFile(name, since, 45000, () => !card.IsAlive || cardId != _activeCardId);
+                        if (path == null) throw new StopException(StopCode.VerifyTimeout, "첨부를 열었지만 파일을 찾지 못해 내용은 읽지 못했어요.");
+                        copy = AttachmentOpener.CopyForRead(path, tempDir);
+                        if (copy == null) throw new StopException(StopCode.VerifyTimeout, "첨부를 열었지만 파일을 읽을 수 없었어요.");
+                        tables = RosterImporter.ReadTables(copy, out problem);
+                        Log.Info("app.attach_read", tables?.Count ?? -1);
+                    }
+                    catch (StopException ex) { problem = ex.UserMessage; Log.Warn("attach.stop", ex.Code); }
+                    catch (Exception) { problem = "첨부를 열지 못했어요."; Log.Error("attach.unexpected"); }
+                    finally { if (copy != null) { try { File.Delete(copy); } catch { } } }
+                    object payload = tables == null ? null : Trim(tables);
+                    string pr = tables == null && problem == null ? "첨부 내용을 읽지 못했어요." : problem;
+                    _ui.BeginInvoke(new Action(() =>
+                    {
+                        if (cardId != _activeCardId) return;
+                        // 못 읽으면 저장해 둔 파일을 직접 고를 수 있게 (pick)
+                        _panel.Post(new { type = "attach:result", cardId, name, ok = tables != null, tables = payload, problem = pr, pick = tables == null });
+                    }));
+                }
+            });
+        }
 
+        /// <summary>저장해 둔 첨부 파일을 직접 고르게 한다 (자동으로 열어 읽지 못했을 때)</summary>
+        private void PickAttachments(string cardId, List<string> names)
+        {
+            if (cardId == null || cardId != _activeCardId || names.Count == 0) return;
+            var paths = new List<KeyValuePair<string, string>>();   // (보여 줄 이름, 경로)
             var dlg = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "승인한 첨부 파일 고르기 (저장해 둔 파일)",
