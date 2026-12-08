@@ -19,8 +19,10 @@ export interface LineSuggestion {
   selfReasons: string[];
   /** 학교 행정실 주무관 */
   clerkSchool: boolean;
-  /** 결재선 앞에 부장(팀장)을 넣는가 */
+  /** 결재선 앞에 부장(팀장)을 늘 넣는가 (부서 주무관) */
   withHead: boolean;
+  /** 공문마다 '부장을 관리자로' 체크박스로 부장을 넣을 수 있는가 (교감, 기본 꺼짐) */
+  headOptional: boolean;
   vpStaff: Staff | null;
   top: Candidate | null;
   /** 교무 업무라서 교감에게 보내는가 (학교 주무관) */
@@ -39,8 +41,9 @@ export function suggestLine(
   const role: Role = settings.role || 'vp';
   const me = findMe(staff, settings.me);
   const clerkSchool = role === 'clerk' && settings.orgKind === 'school';
-  // 교감은 '부장을 관리자로 지정'을 켰을 때만 부장을 넣는다 (기본: 담당자만)
-  const withHead = (role === 'vp' && !!settings.headManager) || (role === 'clerk' && !clerkSchool);
+  // 부서 주무관은 늘 팀장 → 담당자. 교감은 기본 담당자만, 공문마다 '부장을 관리자로'를 켜면 부장 → 담당자
+  const withHead = role === 'clerk' && !clerkSchool;
+  const headOptional = role === 'vp';
   const vpStaff = clerkSchool ? staff.find(isVp) ?? null : null;
 
   // 추천: 부장은 우리 부서 안에서, 교감은 본인 빼고, 그 밖은 전체에서
@@ -63,7 +66,7 @@ export function suggestLine(
     ? [{ staff: vpStaff, key: staffKey(vpStaff), score: 0, reasons: ['교무 업무는 교감에게'] }, ...rec.candidates.filter((c) => c.key !== staffKey(vpStaff))].slice(0, 3)
     : rec.candidates;
 
-  return { role, me, rec, route, suggestSelf, selfReasons, clerkSchool, withHead, vpStaff, top, toVp, defaultKey, choices };
+  return { role, me, rec, route, suggestSelf, selfReasons, clerkSchool, withHead, headOptional, vpStaff, top, toVp, defaultKey, choices };
 }
 
 /** 결재경로설정 라디오 title과 맞춰 볼 '이름(직위)' */

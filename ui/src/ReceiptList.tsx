@@ -3,7 +3,7 @@
 // 애매하면 [열기]로 공문을 열어 평소처럼(본문·첨부까지 보고) 배부한다.
 
 import { useMemo, useState } from 'preact/hooks';
-import { needsUserId, staffKey, type Confidence } from './recommend.ts';
+import { headOf, needsUserId, staffKey, type Confidence } from './recommend.ts';
 import { SELF } from './roles.ts';
 import { infoFromRow, lineOf, suggestLine, titleOf, type LineSuggestion } from './suggest.ts';
 import type { DeptDict, DutyDict, HistoryRecord, LinePerson, ListPage, ListState, Settings, Staff, WebRow } from './types.ts';
@@ -16,26 +16,32 @@ const PAGE_TEXT: Record<ListPage, { name: string; path: string; finish: string; 
 const CONF_SHORT: Record<Confidence, string> = { strong: '유력', several: '후보 여럿', unsure: '확인 필요' };
 
 /** 목록 한 줄을 지금 고른 담당자로 지정할 때의 결재선 */
-function assignOf(s: LineSuggestion, pick: string | undefined, staff: Staff[]) {
+function assignOf(s: LineSuggestion, pick: string | undefined, staff: Staff[], headOn: boolean) {
   // 게시·종결(주무관)·직접 처리(교감)가 권해지는 공문은 담당자를 미리 고르지 않는다
   const fallback = s.suggestSelf ? '' : s.defaultKey;
   const key = pick ?? fallback;
   const handler = key ? staff.find((x) => staffKey(x) === key) ?? null : null;
-  const line = lineOf(handler, staff, s.withHead);
+  // 교감은 이 공문에서 '부장을 관리자로'를 켰을 때만 부장 → 담당자
+  const line = lineOf(handler, staff, s.withHead || (s.headOptional && headOn));
   const noId = line.filter((x) => needsUserId(x, staff));
   const isMe = !!handler && !!s.me && staffKey(handler) === staffKey(s.me);
   const canAssign = !!handler && !isMe && noId.length === 0;
   return { key, handler, line, noId, canAssign, corrected: !!s.defaultKey && s.defaultKey !== key };
 }
 
-/** 교감: '부장을 관리자로 지정' (끄면 담당자만 업무담당자로 넣는다) */
-export function HeadToggle(props: { on: boolean; onChange?: (on: boolean) => void }) {
-  if (!props.onChange) return null;
-  const onChange = props.onChange;
+/**
+ * 교감: 이 공문만 '부장을 관리자로' (끄면 담당자만 업무담당자로 넣는다).
+ * needHead: 명단에 담당자의 부장이 없으면 고를 수 없게 (목록 카드처럼 부장을 따로 고르는 칸이 없을 때)
+ */
+export function HeadToggle(props: { on: boolean; head: Staff | null; self: Staff | null; needHead?: boolean; onChange: (on: boolean) => void }) {
+  const head = props.head && props.head !== props.self ? props.head : null;
+  const disabled = !!props.needHead && !head;
   return (
-    <label class="head-toggle small" title="켜면 담당자의 부장을 업무관리자로 먼저 넣고, 담당자를 그다음 업무담당자로 넣어요">
-      <input type="checkbox" checked={props.on} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} />
-      부장을 관리자로 지정
+    <label class={`head-toggle ${props.on ? 'on' : ''} ${disabled ? 'off' : ''}`}
+      title={disabled ? '명단에 이 담당자의 부장이 없어요 (담당자 탭에서 부장 지정)' : '켜면 부장을 업무관리자(순번 2), 담당자를 업무담당자(순번 3)로 넣어요'}>
+      <input type="checkbox" checked={props.on && !disabled} disabled={disabled}
+        onChange={(e) => props.onChange((e.target as HTMLInputElement).checked)} />
+      <span>부장을 관리자로{head ? <> <b>{head.name}</b></> : disabled ? ' (부장 없음)' : ''}</span>
     </label>
   );
 }
@@ -64,8 +70,6 @@ export function ReceiptList(props: {
   onSelf: (row: WebRow, record: HistoryRecord) => void;
   onRefresh: () => void;
   goStaff: () => void;
-  /** 교감: '부장을 관리자로 지정' 체크박스 */
-  onHeadManager?: (on: boolean) => void;
   /** [하나씩 차례로 열면서 처리하기] (없으면 버튼 숨김) */
   onSeq?: () => void;
   /** 차례로 처리하는 중 (버튼 잠금) */
@@ -82,6 +86,8 @@ export function ReceiptList(props: {
   const [selfDone, setSelfDone] = useState<Set<string>>(new Set());
   /** 일괄 배부로 고른 줄 */
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  /** 교감: '부장을 관리자로'를 켠 줄 */
+  const [heads, setHeads] = useState<Set<string>>(new Set());
   const canBatch = !!props.onBatch && !simple;
 
   const sugs = useMemo(
@@ -93,7 +99,7 @@ export function ReceiptList(props: {
   );
   const sorted = useMemo(() => [...staff].sort((a, b) => a.name.localeCompare(b.name, 'ko')), [staff]);
   // 줄마다 지금 고른 담당자로 만든 일괄 배부 항목 (지정할 수 없는 줄은 null)
-  const items = sugs.map(({ row, info, s }) => ({ key: row.key, item: selfDone.has(row.key) ? null : batchItem(row, info.origDept, s, assignOf(s, picks[row.key], staff)) }));
+  const items = sugs.map(({ row, info, s }) => ({ key: row.key, item: selfDone.has(row.key) ? null : batchItem(row, info.origDept, s, assignOf(s, picks[row.key], staff, heads.has(row.key))) }));
   const ready = items.filter((x) => x.item && checked.has(x.key)).map((x) => x.item!) as BatchItem[];
   const checkable = items.filter((x) => x.item).map((x) => x.key);
 
@@ -124,9 +130,6 @@ export function ReceiptList(props: {
           <button class="link" onClick={props.onRefresh} disabled={state === 'reading'}>{state === 'reading' ? '읽는 중…' : '새로 읽기'}</button>
         </span>
       </div>
-      {!simple && props.settings.role === 'vp' && (
-        <HeadToggle on={!!props.settings.headManager} onChange={props.onHeadManager} />
-      )}
       {staff.length === 0 && (
         <div class="banner warn">담당자 명단이 비어 있어요. <button class="link" onClick={props.goStaff}>담당자 등록하기</button></div>
       )}
@@ -152,6 +155,8 @@ export function ReceiptList(props: {
         ) : (
           <Item key={row.key} row={row} s={s} selfTag={T.selfTag} selfDone={T.selfDone} staff={staff} sorted={sorted}
             pick={picks[row.key]} done={selfDone.has(row.key)}
+            headOn={heads.has(row.key)}
+            onHead={(on) => { const n = new Set(heads); if (on) n.add(row.key); else n.delete(row.key); setHeads(n); }}
             check={canBatch ? { on: checked.has(row.key), enabled: checkable.includes(row.key), toggle: () => {
               const n = new Set(checked); if (n.has(row.key)) n.delete(row.key); else n.add(row.key); setChecked(n);
             } } : null}
@@ -199,6 +204,9 @@ export function ReceiptList(props: {
 function Item(props: {
   row: WebRow; s: LineSuggestion; selfTag: string; selfDone: string; staff: Staff[]; sorted: Staff[];
   pick: string | undefined; done: boolean;
+  /** 교감: 이 공문만 '부장을 관리자로' */
+  headOn: boolean;
+  onHead: (on: boolean) => void;
   /** 일괄 배부 체크박스 (없으면 숨김) */
   check: { on: boolean; enabled: boolean; toggle: () => void } | null;
   onPick: (key: string) => void;
@@ -207,7 +215,7 @@ function Item(props: {
   onOpen: () => void;
 }) {
   const { row, s, staff } = props;
-  const { key, handler, line, noId, canAssign } = assignOf(s, props.pick, staff);
+  const { key, handler, line, noId, canAssign } = assignOf(s, props.pick, staff, props.headOn);
   const chosen = s.rec.candidates.find((c) => c.key === key);
   const choiceKeys = new Set(s.choices.slice(0, 3).map((c) => c.key));
 
@@ -241,7 +249,7 @@ function Item(props: {
             )}
           </div>
           {chosen && chosen.reasons.length > 0 && <p class="muted small ritem-why">{chosen.reasons.slice(0, 3).join(' · ')}</p>}
-          <div class="row">
+          <div class="ritem-pick">
             <select aria-label="담당자" value={key} onChange={(e) => props.onPick((e.target as HTMLSelectElement).value)}>
               <option value="">— 담당자 —</option>
               {s.choices.slice(0, 3).length > 0 && (
@@ -255,12 +263,17 @@ function Item(props: {
                 ))}
               </optgroup>
             </select>
+            {s.headOptional && (
+              <HeadToggle on={props.headOn} head={handler ? headOf(handler, staff) : null} self={handler} needHead onChange={props.onHead} />
+            )}
+          </div>
+          <div class="ritem-actions">
             <button class="primary sm" disabled={!canAssign} onClick={() => handler && props.onAssign(handler, line, !!s.defaultKey && s.defaultKey !== key)}
               title={noId.length ? `${noId.map((x) => x.name).join(', ')}님은 동명이인이 있어 사용자ID가 필요해요` : '공문을 열고 결재경로에 넣어요'}>
               지정
             </button>
             <button class="secondary sm" onClick={props.onOpen} title="공문을 열어 본문·첨부까지 보고 배부해요">열기</button>
-            {s.suggestSelf && <button class="link small" onClick={props.onSelf}>본인 접수</button>}
+            {s.suggestSelf && <button class="secondary sm" onClick={props.onSelf} title="배부하지 않고 직접 처리해요">본인 접수</button>}
           </div>
           {noId.length > 0 && <p class="small warn-text">동명이인이 있어 사용자ID가 필요해요 (담당자 탭).</p>}
         </>

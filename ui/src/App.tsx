@@ -40,7 +40,7 @@ interface AttachState {
   files: { name: string; ok: boolean; problem: string | null; tables: string[][][] }[];
 }
 
-const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'save', autoFinish: false, headManager: false, orgName: '', role: '', me: '' };
+const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'save', autoFinish: false, orgName: '', role: '', me: '' };
 
 const CONF_TEXT: Record<Confidence, string> = {
   strong: '유력한 담당자예요',
@@ -516,7 +516,6 @@ export function App() {
               }
             }}
             onListRefresh={() => send({ type: 'list:refresh' })}
-            onHeadManager={(on) => { const s = { ...settings, headManager: on }; setSettings(s); send({ type: 'settings:save', settings: s }); }}
             onSeq={seqStart}
             seqBusy={!!seq && seq.state === 'running' || !!batch && batch.state === 'running'}
             backToList={() => { listFlow.current = false; setPhase({ kind: 'none' }); send({ type: 'list:refresh' }); setBatch((b) => (b && b.state !== 'running' ? null : b)); }}
@@ -580,8 +579,6 @@ function Home(props: {
   onListOpen: (row: WebRow) => void;
   onListSelf: (row: WebRow, record: HistoryRecord) => void;
   onListRefresh: () => void;
-  /** 교감: '부장을 관리자로 지정' 체크박스 */
-  onHeadManager: (on: boolean) => void;
   onSeq: () => void;
   seqBusy: boolean;
   backToList: () => void;
@@ -598,7 +595,7 @@ function Home(props: {
         <ReceiptList rows={props.list.rows} state={props.list.state} page={props.settings.role === 'clerk' ? 'receipt' : 'sanctn'} staff={props.staff} history={props.history}
           settings={props.settings} dict={props.dict} duty={props.duty}
           onAssign={props.onListAssign} onBatch={props.onBatch} onOpen={props.onListOpen} onSelf={props.onListSelf} onRefresh={props.onListRefresh} goStaff={props.goStaff}
-          onHeadManager={props.onHeadManager} onSeq={props.onSeq} seqBusy={props.seqBusy} />
+          onSeq={props.onSeq} seqBusy={props.seqBusy} />
       );
     }
     // 교사: 결재대기 목록을 읽었으면 [열기]와 [하나씩 차례로 열면서 처리하기]만
@@ -680,7 +677,6 @@ function Recommend(props: {
   goStaff: () => void;
   fixId: (key: string) => void;
   goSettings: () => void;
-  onHeadManager: (on: boolean) => void;
 }) {
   const { info, staff, history, settings, duty } = props;
   /** 교감·부장 결재대기 공문: 본인 접수 대신 '저장 후 편철'·'바로 편철' 버튼 */
@@ -699,7 +695,11 @@ function Recommend(props: {
     () => suggestLine(info, staff, history, settings, props.dict, duty, attachHits),
     [info, staff, history, settings, props.dict, duty, attachHits],
   );
-  const { role, me, rec, suggestSelf, selfReasons, clerkSchool, withHead, vpStaff, top, toVp, defaultKey, choices } = sug;
+  const { role, me, rec, suggestSelf, selfReasons, clerkSchool, headOptional, vpStaff, top, toVp, defaultKey, choices } = sug;
+  /** 교감: 이 공문만 '부장을 관리자로' (공문마다 처음엔 꺼짐) */
+  const [headOn, setHeadOn] = useState(false);
+  useEffect(() => { setHeadOn(false); }, [props.cardId]);
+  const withHead = sug.withHead || (headOptional && headOn);
   const meKey = me ? staffKey(me) : '';
   // 부장: 학교 전체로 보면 다른 부서 업무가 뚜렷한가
   const recAll = useMemo(
@@ -864,7 +864,9 @@ function Recommend(props: {
                   <p class="small">교무 업무로 보여서 교감 선생님께 보내요.{top ? ` 실제 담당은 ${top.staff.name} 선생님(${top.staff.dept || '부서 없음'})으로 보여요.` : ''}</p>
                 )}
                 {chosen && <Chips reasons={chosen.reasons} />}
-                {role === 'vp' && <HeadToggle on={!!settings.headManager} onChange={props.onHeadManager} />}
+                {headOptional && (
+                  <HeadToggle on={headOn} head={handler ? headOf(handler, staff) : null} self={handler} onChange={setHeadOn} />
+                )}
                 {withHead && (
                   <div class="head-pick">
                     <label>

@@ -152,8 +152,15 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .head-pick, .pick { display: block; margin-top: 10px; font-size: 12px; color: var(--muted); }
 .head-pick select, .pick select { margin-top: 4px; }
 .pick { margin: 0 0 10px; }
-.head-toggle { display: flex; align-items: center; gap: 6px; margin: 8px 0; cursor: pointer; }
-.head-toggle input { margin: 0; }
+/* 교감: 공문마다 '부장을 관리자로' */
+.head-toggle {
+  display: flex; align-items: center; gap: 7px; margin-top: 8px; padding: 6px 9px; cursor: pointer;
+  font-size: 12px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+}
+.head-toggle input { width: 14px; height: 14px; margin: 0; padding: 0; flex: none; accent-color: var(--accent); cursor: inherit; }
+.head-toggle b { color: var(--text); font-weight: 600; }
+.head-toggle.on { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
+.head-toggle.off { opacity: .55; cursor: default; }
 .others { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .others .label, .label { font-size: 12px; color: var(--muted); }
 .cand { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 99px; padding: 3px 10px 3px 4px; cursor: pointer; font-size: 12px; }
@@ -256,6 +263,11 @@ fieldset.kind small { font-size: 12px; }
 .ritem-who { font-weight: 600; font-size: 13px; }
 .ritem-why { margin: 0 0 6px; }
 .ritem select { flex: 1; min-width: 0; }
+.ritem-pick { margin-top: 8px; }
+.ritem-pick .head-toggle { margin-top: 6px; }
+.ritem-actions { display: flex; gap: 6px; margin-top: 8px; }
+.ritem-actions > button { flex: 1; white-space: nowrap; }
+.ritem-actions > .primary { flex: 1.6; }
 .conf.conf-sm { margin: 0; font-size: 12px; }
 .primary.sm, .secondary.sm { padding: 4px 10px; font-size: 12px; }
 .ok-text { color: var(--ok); }
