@@ -19,6 +19,8 @@ namespace GongmunHelper.Automation.Web
         public string Received;
         /// <summary>문서종류 (결재대기: 수신·기안 등)</summary>
         public string Kind;
+        /// <summary>줄 맨 앞 선택 체크박스가 체크되어 있는가 (체크박스를 못 찾으면 false)</summary>
+        public bool Checked;
         /// <summary>줄을 가리키는 열쇠 (문서번호 + 제목)</summary>
         public string Key => (DocNo ?? "") + "|" + (Title ?? "");
     }
@@ -34,7 +36,8 @@ namespace GongmunHelper.Automation.Web
 
     /// <summary>
     /// 크롬 K-에듀파인 목록(주무관: 접수대기, 교감: 결재대기)을 UI 자동화(UIA)로 읽고, 고른 줄의 제목 링크만 누른다.
-    /// 창 활성화·키보드 흉내 없음. 제목 링크와 목록 [조회](refreshId) 말고는 아무것도 누르지 않는다 (일괄접수 등 금지).
+    /// 창 활성화·키보드 흉내 없음. 제목 링크와 목록 [조회](refreshId), 줄 맨 앞 선택 체크박스(패널에서 체크했을 때만,
+    /// 2026-12-08 사용자 지시) 말고는 아무것도 누르지 않는다 (일괄접수·일괄결재 등 금지).
     /// UIA는 MTA 스레드(작업 스레드 풀)에서 부를 것.
     /// </summary>
     public sealed class EdufineWebList
@@ -142,6 +145,37 @@ namespace GongmunHelper.Automation.Web
             Open(pageKey, window, want);
         }
 
+        /// <summary>
+        /// 패널에서 체크한 대로 크롬 목록 줄 맨 앞 선택 체크박스를 맞춘다 (Toggle만, 다른 것은 누르지 않음).
+        /// 문서번호·제목이 같은 줄이 꼭 하나이고 상태가 다를 때만 누른다. 맞춘 뒤의 목록(체크 상태 포함)을 돌려준다.
+        /// </summary>
+        public List<WebRow> SetChecked(string pageKey, IntPtr window, IDictionary<string, bool> want)
+        {
+            var page = Page(pageKey);
+            if (page == null || want == null || want.Count == 0) return null;
+            var table = FindTable(window, page);
+            if (table == null) return null;
+            var rows = ReadRows(table, page);
+            foreach (var kv in want)
+            {
+                var same = rows.Where(x => x.Row.Key == kv.Key).ToList();
+                if (same.Count != 1 || same[0].Check == null || same[0].Row.Checked == kv.Value) continue;
+                try
+                {
+                    if (same[0].Check.TryGetCurrentPattern(TogglePattern.Pattern, out var p))
+                    {
+                        ((TogglePattern)p).Toggle();
+                        same[0].Row.Checked = kv.Value;
+                    }
+                }
+                catch (ElementNotAvailableException) { }
+                catch (InvalidOperationException) { }
+            }
+            // 화면이 바뀐 체크를 반영했는지 다시 읽어 돌려준다
+            var t = FindTable(window, page);
+            return t == null ? rows.Select(x => x.Row).ToList() : ReadRows(t, page).Select(x => x.Row).ToList();
+        }
+
         private void Refresh(IntPtr window, WebListPage page, WebRow want)
         {
             var table = FindTable(window, page);
@@ -195,6 +229,8 @@ namespace GongmunHelper.Automation.Web
         {
             public WebRow Row;
             public AutomationElement TitleLink;
+            /// <summary>줄 맨 앞(제목 열보다 앞) 선택 체크박스</summary>
+            public AutomationElement Check;
         }
 
         /// <summary>크롬이 웹 화면 접근성 트리를 켜게 한다 (창마다 한 번, MSAA 질의만 함). 이번에 처음 깨웠으면 true.</summary>
@@ -279,7 +315,23 @@ namespace GongmunHelper.Automation.Web
                 AutomationElement link = null;
                 try { link = cells[col["title"]].FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink)); }
                 catch { }
-                list.Add(new Found { Row = row, TitleLink = link });
+                // 선택 체크박스: 제목 열보다 앞 칸에서 처음 나오는 체크박스
+                AutomationElement check = null;
+                var checkCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox);
+                for (int c = 0; c < col["title"] && check == null; c++)
+                {
+                    try { check = cells[c].FindFirst(TreeScope.Descendants, checkCond); } catch { }
+                }
+                if (check != null)
+                {
+                    try
+                    {
+                        if (check.TryGetCurrentPattern(TogglePattern.Pattern, out var tp))
+                            row.Checked = ((TogglePattern)tp).Current.ToggleState == ToggleState.On;
+                    }
+                    catch { }
+                }
+                list.Add(new Found { Row = row, TitleLink = link, Check = check });
             }
             return list;
         }

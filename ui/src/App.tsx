@@ -93,6 +93,19 @@ export function App() {
   const batchQ = useRef<BatchItem[]>([]);
   const batchOn = useRef(false);
   const [batch, setBatch] = useState<{ total: number; done: number; current: string; state: 'running' | 'finished' | 'stopped'; left: number } | null>(null);
+  /** 목록 줄의 체크 상태만 바꾼다 (크롬과 패널을 연동) */
+  const applyChecks = (on: (r: WebRow) => boolean) => {
+    const rows = listRowsRef.current.map((r) => (on(r) === !!r.checked ? r : { ...r, checked: on(r) }));
+    listRowsRef.current = rows;
+    setListRows(rows);
+  };
+  /** 패널에서 체크 → 바로 패널에 보이고, 크롬 목록 체크박스도 맞춘다 */
+  const listCheck = (items: { key: string; on: boolean }[]) => {
+    if (!items.length) return;
+    const want = new Map(items.map((x) => [x.key, x.on]));
+    applyChecks((r) => (want.has(r.key) ? want.get(r.key)! : !!r.checked));
+    send({ type: 'list:check', items });
+  };
   const listAssign = (row: WebRow, people: LinePerson[], record: HistoryRecord, summary: string) => {
     listFlow.current = true;
     pendingSummary.current = summary;
@@ -230,6 +243,7 @@ export function App() {
           break;
         case 'list': setListRows(m.rows); listRowsRef.current = m.rows; setListState(m.state); setListPage(m.page); seqOpenRef.current(m.rows, m.state, m.page); break;
         case 'list:reading': setListState('reading'); break;
+        case 'list:checks': { const on = new Set(m.keys); applyChecks((r) => on.has(r.key)); break; }
         case 'list:opened': setPhase((p) => (p.kind === 'running' ? { ...p, cardId: m.cardId } : p)); break;
         case 'doc:reading':
           if (seqOn.current && !seqWait.current && seqCard.current === null && Date.now() - seqOpenedAt.current < 120000) seqCard.current = m.cardId;
@@ -516,6 +530,7 @@ export function App() {
               }
             }}
             onListRefresh={() => send({ type: 'list:refresh' })}
+            onListCheck={listCheck}
             onSeq={seqStart}
             seqBusy={!!seq && seq.state === 'running' || !!batch && batch.state === 'running'}
             backToList={() => { listFlow.current = false; setPhase({ kind: 'none' }); send({ type: 'list:refresh' }); setBatch((b) => (b && b.state !== 'running' ? null : b)); }}
@@ -579,6 +594,8 @@ function Home(props: {
   onListOpen: (row: WebRow) => void;
   onListSelf: (row: WebRow, record: HistoryRecord) => void;
   onListRefresh: () => void;
+  /** 목록 줄 체크 (크롬 목록 체크박스와 연동) */
+  onListCheck: (items: { key: string; on: boolean }[]) => void;
   onSeq: () => void;
   seqBusy: boolean;
   backToList: () => void;
@@ -595,7 +612,7 @@ function Home(props: {
         <ReceiptList rows={props.list.rows} state={props.list.state} page={props.settings.role === 'clerk' ? 'receipt' : 'sanctn'} staff={props.staff} history={props.history}
           settings={props.settings} dict={props.dict} duty={props.duty}
           onAssign={props.onListAssign} onBatch={props.onBatch} onOpen={props.onListOpen} onSelf={props.onListSelf} onRefresh={props.onListRefresh} goStaff={props.goStaff}
-          onSeq={props.onSeq} seqBusy={props.seqBusy} />
+          onCheck={props.onListCheck} onSeq={props.onSeq} seqBusy={props.seqBusy} />
       );
     }
     // 교사: 결재대기 목록을 읽었으면 [열기]와 [하나씩 차례로 열면서 처리하기]만

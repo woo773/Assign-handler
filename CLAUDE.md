@@ -7,7 +7,7 @@ K-에듀파인 접수 공문을 열면 담당자를 추천하고, 결재선·공
 ## 기술
 - C# · .NET Framework 4.8 · WPF, UI는 WebView2 + TypeScript
 - 공문 창(WXSClient.exe) 조작: `WM_HTML_GETOBJECT` → `IHTMLDocument2` (COM). 셀레니움 사용 안 함
-- 크롬 목록(주무관 [접수대기]·교감 [결재대기]): UI 자동화(UIA)로 읽기 + 제목 링크 Invoke만 (`Automation/Web/EdufineWebList.cs`)
+- 크롬 목록(주무관 [접수대기]·교감 [결재대기]): UI 자동화(UIA)로 읽기 + 제목 링크 Invoke만 (`Automation/Web/EdufineWebList.cs`). 예외(2026-12-08 사용자 지시): 패널에서 줄을 체크하면 크롬 목록 그 줄 맨 앞 선택 체크박스만 Toggle (일괄결재 등 목록 버튼은 계속 금지)
 - 요소 ID는 `data/selectors.json`에서만 읽는다 (코드에 하드코딩 금지)
 
 ## 절대 규칙

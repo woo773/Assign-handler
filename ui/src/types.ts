@@ -151,6 +151,8 @@ export interface WebRow {
   received: string;
   /** 문서종류 (결재대기: 수신) */
   kind?: string;
+  /** 크롬 목록에서 줄 맨 앞 선택 체크박스가 체크되어 있는가 */
+  checked?: boolean;
 }
 
 /** 목록 상태: 읽는 중 / 읽음 / 크롬 에듀파인 창 없음 / 접수대기 화면이 아님 / 아직 안 읽음 */
@@ -210,6 +212,8 @@ export type HostMessage =
   | { type: 'show'; view: 'staff' | 'settings' | 'home' }
   | { type: 'list'; page: ListPage; state: Exclude<ListState, 'reading' | 'none'>; rows: WebRow[] }
   | { type: 'list:reading' }
+  /** 크롬 목록에서 체크된 줄 (크롬에서 체크를 바꿨거나, 패널 체크를 크롬에 맞춘 뒤) */
+  | { type: 'list:checks'; keys: string[] }
   /** 목록에서 지정 → 공문 창이 열려 이 창에서 결재경로를 지정하기 시작함 */
   | { type: 'list:opened'; cardId: string }
   | { type: 'update'; state: UpdateState; current: string; latest?: string | null; message?: string | null }
@@ -243,6 +247,8 @@ export type UiMessage =
   /** 주무관 접수대기 목록 */
   | { type: 'list:refresh' }
   | { type: 'list:open'; key: string }
+  /** 패널에서 체크한 줄을 크롬 목록 선택 체크박스에도 맞춤 */
+  | { type: 'list:check'; items: { key: string; on: boolean }[] }
   | { type: 'list:assign'; key: string; people: LinePerson[]; record: HistoryRecord }
   /** 과제카드: 돋보기 눌러 창 열기 / 이 카드로 편철 / 사람이 직접 고른 카드 배우기 */
   | { type: 'tkcrd:open'; cardId: string }

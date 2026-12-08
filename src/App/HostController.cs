@@ -55,6 +55,10 @@ namespace GongmunHelper.App
         private IntPtr _webWin;
         private List<WebRow> _webRows = new List<WebRow>();
         private string _webSig;
+        /// <summary>크롬 목록에서 체크된 줄들 (바뀌었을 때만 패널에 알림)</summary>
+        private string _webCheckSig;
+        /// <summary>패널에서 체크를 바꾼 때 (그보다 먼저 시작한 목록 읽기의 체크 상태는 옛것이라 쓰지 않음)</summary>
+        private DateTime _webCheckSetAt = DateTime.MinValue;
         private bool _webHiddenByUser;
         private int _webBusy;
         private DispatcherTimer _webTimer;
@@ -171,7 +175,8 @@ namespace GongmunHelper.App
                 _web = new EdufineWebList(_sel);
                 if (_web.Enabled)
                 {
-                    _webTimer = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromSeconds(3) };
+                    // 크롬에서 줄을 체크하면 패널에도 곧 보이도록 2초마다 (예전 3초)
+                    _webTimer = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromSeconds(2) };
                     _webTimer.Tick += (s, e) => { if (WebFgActive()) RefreshList(false); };
                     _webTimer.Start();
                 }
@@ -378,6 +383,7 @@ namespace GongmunHelper.App
             IntPtr only = force ? IntPtr.Zero : NativeUi.GetForegroundWindow();
             string pageKey = ListPageKey;
             if (force) _panel.Post(new { type = "list:reading" });
+            DateTime readAt = DateTime.UtcNow;
             Task.Run(() =>
             {
                 WebListResult res;
@@ -397,8 +403,13 @@ namespace GongmunHelper.App
                     string sig = string.Join("\n", res.Rows.Select(r => r.Key));
                     bool changed = sig != _webSig;
                     if (changed) { _webSig = sig; _webHiddenByUser = false; Log.Info("list.read", res.Rows.Count); }
+                    string checkSig = CheckSig(res.Rows);
+                    bool staleChecks = readAt < _webCheckSetAt;   // 패널에서 체크를 바꾸기 전에 시작한 읽기
                     if (changed || force)
                         _panel.Post(new { type = "list", page = pageKey, state = "ok", rows = res.Rows.Select(RowDto).ToList() });
+                    else if (checkSig != _webCheckSig && !staleChecks)
+                        PostChecks(res.Rows);   // 크롬에서 체크만 바꿈 → 패널 체크도 맞춘다
+                    if (!staleChecks || changed || force) _webCheckSig = checkSig;
                     bool cardOpen = _active != IntPtr.Zero && NativeUi.IsWindow(_active);
                     if (!cardOpen && !_running && !_webHiddenByUser && (changed || force || _panel.DockedTo != _webWin))
                         _panel.DockToList(_webWin);
@@ -409,7 +420,49 @@ namespace GongmunHelper.App
         private static object RowDto(WebRow r) => new
         {
             key = r.Key, title = r.Title, docNo = r.DocNo, dept = r.Dept, drafter = r.Drafter, received = r.Received, kind = r.Kind ?? "",
+            @checked = r.Checked,
         };
+
+        private static string CheckSig(IEnumerable<WebRow> rows) => string.Join("\n", rows.Where(r => r.Checked).Select(r => r.Key));
+
+        private void PostChecks(IEnumerable<WebRow> rows) =>
+            _panel.Post(new { type = "list:checks", keys = rows.Where(r => r.Checked).Select(r => r.Key).ToList() });
+
+        /// <summary>
+        /// 패널에서 체크한 줄을 크롬 목록 선택 체크박스에도 맞춘다 (2026-12-08 사용자 지시: 둘을 연동).
+        /// 줄 맨 앞 체크박스만 누른다. 일괄결재 등 크롬 목록의 다른 버튼은 누르지 않는다.
+        /// </summary>
+        private void OnListCheck(JObject m)
+        {
+            if (!ListMode || _running || _pendingOpen != null || _webWin == IntPtr.Zero) return;
+            var want = new Dictionary<string, bool>();
+            foreach (var it in (m["items"] as JArray) ?? new JArray())
+            {
+                string key = (string)it["key"];
+                if (key != null && _webRows.Any(r => r.Key == key)) want[key] = (bool?)it["on"] ?? false;
+            }
+            if (want.Count == 0) return;
+            _webCheckSetAt = DateTime.UtcNow;
+            IntPtr win = _webWin;
+            string pageKey = ListPageKey;
+            Task.Run(() =>
+            {
+                List<WebRow> rows = null;
+                try { rows = _web.SetChecked(pageKey, win, want); }
+                catch (Exception) { Log.Warn("list.check_failed"); }
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    if (rows == null || pageKey != ListPageKey) return;
+                    // 크롬이 실제로 체크한 상태를 패널에 다시 알려 둘을 맞춘다
+                    if (string.Join("\n", rows.Select(r => r.Key)) == _webSig)
+                    {
+                        _webRows = rows;
+                        _webCheckSig = CheckSig(rows);
+                        PostChecks(rows);
+                    }
+                }));
+            });
+        }
 
         private WebRow RowOf(JObject m)
         {
@@ -675,7 +728,7 @@ namespace GongmunHelper.App
                         _panel.Post(new { type = "settings:saved", settings = _data.Settings });
                         _panel.Post(new { type = "history:saved", history = _data.History });
                         // 역할이 바뀌면 읽을 목록 화면도 바뀐다
-                        _webSig = null; _webRows = new List<WebRow>();
+                        _webSig = null; _webCheckSig = null; _webRows = new List<WebRow>();
                         if (ListMode) RefreshList(true);
                         break;
                     case "update:check": CheckUpdate(true, false); break;
@@ -703,6 +756,7 @@ namespace GongmunHelper.App
                     case "panel:hide": HidePanelByUser(); break;
                     case "list:refresh": RefreshList(true); break;
                     case "list:open": OnListOpen(m); break;
+                    case "list:check": OnListCheck(m); break;
                     case "list:assign": OnListAssign(m); break;
                     case "finish:read": OnFinishRead(m); break;
                     case "finish:process": OnFinishProcess(m); break;

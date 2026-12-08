@@ -70,6 +70,8 @@ export function ReceiptList(props: {
   onSelf: (row: WebRow, record: HistoryRecord) => void;
   onRefresh: () => void;
   goStaff: () => void;
+  /** 줄 체크를 바꿈 → 크롬 목록 선택 체크박스도 맞춤 (체크 상태는 rows[].checked로 돌아옴) */
+  onCheck?: (items: { key: string; on: boolean }[]) => void;
   /** [하나씩 차례로 열면서 처리하기] (없으면 버튼 숨김) */
   onSeq?: () => void;
   /** 차례로 처리하는 중 (버튼 잠금) */
@@ -84,8 +86,15 @@ export function ReceiptList(props: {
   const [picks, setPicks] = useState<Record<string, string>>({});
   /** 본인 접수로 기록한 줄 */
   const [selfDone, setSelfDone] = useState<Set<string>>(new Set());
-  /** 일괄 배부로 고른 줄 */
-  const [checked, setChecked] = useState<Set<string>>(new Set());
+  /** 일괄 배부로 고른 줄: 크롬 목록 선택 체크박스와 연동 (onCheck가 없으면 패널 안에서만, 브라우저 미리보기) */
+  const [localChecked, setLocalChecked] = useState<Set<string>>(new Set());
+  const checked = props.onCheck ? new Set(rows.filter((r) => r.checked).map((r) => r.key)) : localChecked;
+  const setChecks = (items: { key: string; on: boolean }[]) => {
+    if (props.onCheck) { props.onCheck(items); return; }
+    const n = new Set(localChecked);
+    for (const it of items) { if (it.on) n.add(it.key); else n.delete(it.key); }
+    setLocalChecked(n);
+  };
   /** 교감: '부장을 관리자로'를 켠 줄 */
   const [heads, setHeads] = useState<Set<string>>(new Set());
   const canBatch = !!props.onBatch && !simple;
@@ -101,7 +110,11 @@ export function ReceiptList(props: {
   // 줄마다 지금 고른 담당자로 만든 일괄 배부 항목 (지정할 수 없는 줄은 null)
   const items = sugs.map(({ row, info, s }) => ({ key: row.key, item: selfDone.has(row.key) ? null : batchItem(row, info.origDept, s, assignOf(s, picks[row.key], staff, heads.has(row.key))) }));
   const ready = items.filter((x) => x.item && checked.has(x.key)).map((x) => x.item!) as BatchItem[];
-  const checkable = items.filter((x) => x.item).map((x) => x.key);
+  /** 체크했지만 담당자가 없거나 지정할 수 없어 일괄 배부에서 빠지는 줄 */
+  const skipped = items.filter((x) => !x.item && checked.has(x.key) && !selfDone.has(x.key)).length;
+  /** 체크할 수 있는 줄 (본인 접수로 넘긴 줄 빼고 모두) */
+  const checkable = rows.filter((r) => !selfDone.has(r.key)).map((r) => r.key);
+  const allOn = checkable.length > 0 && checkable.every((k) => checked.has(k));
 
   if (state === 'noBrowser' || state === 'notOnPage' || (state === 'none' && rows.length === 0)) {
     return (
@@ -123,8 +136,8 @@ export function ReceiptList(props: {
         <span class="label">{T.name} {page === 'sanctn' ? '수신 공문 ' : ''}{rows.length}건</span>
         <span class="row">
           {canBatch && checkable.length > 0 && (
-            <button class="link" onClick={() => setChecked(checked.size === checkable.length ? new Set() : new Set(checkable))}>
-              {checked.size === checkable.length ? '선택 해제' : '모두 선택'}
+            <button class="link" onClick={() => setChecks(checkable.filter((k) => checked.has(k) === allOn).map((k) => ({ key: k, on: !allOn })))}>
+              {allOn ? '선택 해제' : '모두 선택'}
             </button>
           )}
           <button class="link" onClick={props.onRefresh} disabled={state === 'reading'}>{state === 'reading' ? '읽는 중…' : '새로 읽기'}</button>
@@ -157,9 +170,10 @@ export function ReceiptList(props: {
             pick={picks[row.key]} done={selfDone.has(row.key)}
             headOn={heads.has(row.key)}
             onHead={(on) => { const n = new Set(heads); if (on) n.add(row.key); else n.delete(row.key); setHeads(n); }}
-            check={canBatch ? { on: checked.has(row.key), enabled: checkable.includes(row.key), toggle: () => {
-              const n = new Set(checked); if (n.has(row.key)) n.delete(row.key); else n.add(row.key); setChecked(n);
-            } } : null}
+            check={canBatch ? {
+              on: checked.has(row.key), enabled: !selfDone.has(row.key), ready: items.some((x) => x.key === row.key && !!x.item),
+              toggle: () => setChecks([{ key: row.key, on: !checked.has(row.key) }]),
+            } : null}
             onPick={(k) => setPicks({ ...picks, [row.key]: k })}
             onAssign={(handler, line, corrected) => {
               const people: LinePerson[] = line.map((x) => ({
@@ -180,9 +194,10 @@ export function ReceiptList(props: {
         <div class="batch-bar">
           {props.settings.autoConfirm ? (
             <>
-              <button class="primary" disabled={ready.length === 0} onClick={() => { props.onBatch!(ready); setChecked(new Set()); }}>
+              <button class="primary" disabled={ready.length === 0} onClick={() => { props.onBatch!(ready); if (!props.onCheck) setLocalChecked(new Set()); }}>
                 선택한 공문 바로 배부하기{ready.length ? ` (${ready.length}건)` : ''}
               </button>
+              {skipped > 0 && <p class="small warn-text">체크한 공문 중 담당자를 고르지 않은 {skipped}건은 빠져요. 담당자를 고르면 함께 배부해요.</p>}
               <p class="muted small">고른 공문을 위에서부터 차례로 열어 결재경로 지정 → [확인] → {page === 'receipt' ? '[접수]' : '[문서처리]'}까지 해요. 한 건이라도 멈추면 거기서 멈춰요.</p>
             </>
           ) : (
@@ -208,7 +223,7 @@ function Item(props: {
   headOn: boolean;
   onHead: (on: boolean) => void;
   /** 일괄 배부 체크박스 (없으면 숨김) */
-  check: { on: boolean; enabled: boolean; toggle: () => void } | null;
+  check: { on: boolean; enabled: boolean; ready: boolean; toggle: () => void } | null;
   onPick: (key: string) => void;
   onAssign: (handler: Staff, line: Staff[], corrected: boolean) => void;
   onSelf: () => void;
@@ -224,7 +239,8 @@ function Item(props: {
       <div class="ritem-top">
         {props.check && (
           <input type="checkbox" class="ritem-check" aria-label="일괄 배부에 넣기" checked={props.check.on} disabled={!props.check.enabled}
-            title={props.check.enabled ? '일괄 배부에 넣기' : '담당자를 고르면 넣을 수 있어요'} onChange={props.check.toggle} />
+            title={!props.check.enabled ? '본인 접수로 넘긴 공문이에요' : props.check.ready ? '일괄 배부에 넣기 (크롬 목록 체크와 함께 바뀌어요)' : '담당자를 고르면 일괄 배부에 들어가요'}
+            onChange={props.check.toggle} />
         )}
         <p class="doc-title" title={row.title}>{row.title}</p>
       </div>
