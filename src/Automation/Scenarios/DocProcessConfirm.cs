@@ -83,16 +83,49 @@ namespace GongmunHelper.Automation.Scenarios
                 if (!dp.Elements.ContainsKey(k.Key) || !IePage.IsChecked(dlg.Page.El(dp.Id(k.Key)))) continue;
                 if (k.SoleOnly)
                 {
-                    if (count < 0)
-                    {
-                        try { count = (int)dlg.Page.Document.getElementsByName(dp.Name("processKind")).length; } catch { count = -1; }
-                    }
+                    if (count < 0) count = VisibleKindCount(dlg, dp);
                     if (count != 1) continue;
                 }
                 return k;
             }
             return null;
         }
+
+        /// <summary>
+        /// 보이는 처리구분 선택지 수. 창에는 결재·반송·문서처리 등 라디오가 모두 들어 있고, 쓸 수 없는 것은
+        /// 감싼 SPAN이 display:none이다 (2026-12-08 화면 점검: 라디오 12개 중 '문서처리'를 감싼 SPAN만 보임).
+        /// 라디오 자체는 꾸밈 때문에 늘 크기가 0이라 크기로는 알 수 없다 → 조상 중 display:none이 없는 것만 센다.
+        /// </summary>
+        private static int VisibleKindCount(WxsScreen dlg, Config.Screen dp)
+        {
+            try
+            {
+                dynamic q = dlg.Page.Document.getElementsByName(dp.Name("processKind"));
+                int n = (int)q.length, visible = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    bool hidden = false;
+                    dynamic e = q.item(i);
+                    for (int d = 0; d < 30 && e != null && !hidden; d++)
+                    {
+                        string tag = null;
+                        try { tag = (string)e.tagName; } catch { }
+                        if (tag == null || tag == "BODY" || tag == "HTML") break;
+                        try { hidden = (string)e.currentStyle.display == "none"; } catch { }
+                        e = e.parentNode;
+                    }
+                    if (!hidden) visible++;
+                }
+                return visible;
+            }
+            catch { return -1; }
+        }
+
+        /// <summary>창 안 스크립트용: 보이는 처리구분 라디오 수 (위 VisibleKindCount와 같은 기준). 변수 q가 라디오 목록.</summary>
+        private const string JsVisibleKinds =
+            "var vis=0;for(var j=0;j<q.length;j++){var e=q[j],h=false;" +
+            "while(e&&e.tagName&&e.tagName!=='BODY'&&e.tagName!=='HTML'){if(e.currentStyle&&e.currentStyle.display==='none'){h=true;break;}e=e.parentNode;}" +
+            "if(!h)vis++;}";
 
         private bool Press(WxsScreen docCard, string kindKey, string kindLabel, string alertContext, Action extraCheck) =>
             Press(docCard, new[] { new KindRule(kindKey, false) }, kindLabel, alertContext, extraCheck);
@@ -128,7 +161,7 @@ namespace GongmunHelper.Automation.Scenarios
                 "var q=document.getElementsByName(" + IePage.Js(dp.Name("processKind")) + "),c=[];" +
                 "for(var i=0;i<q.length;i++){if(q[i].checked)c.push(q[i].id);}" +
                 "if(c.length!==1||c[0]!==" + IePage.Js(dp.Id(kindKey)) + ")return 'kind';" +
-                (kind.SoleOnly ? "if(q.length!==1)return 'kind';" : "") +
+                (kind.SoleOnly ? JsVisibleKinds + "if(vis!==1)return 'kind';" : "") +
                 (dp.Elements.ContainsKey("opinion")
                     ? "var op=document.getElementById(" + IePage.Js(dp.Id("opinion")) + ");if(op&&String(op.value).replace(/\\s/g,'')!=='')return 'opinion';"
                     : "") +
