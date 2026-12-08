@@ -519,10 +519,13 @@ export function App() {
             attach={attach}
             goSettings={() => setView('settings')}
             onSelf={(record, mode) => {
-              send({ type: 'history:add', record });
               // 본인 접수·직접 처리 → 바로 과제카드 창을 열어 추천 (접수 전 공문은 돋보기가 없어 빼기)
               const id = activeCard(phase);
-              if (tkOn && id && !tk) startSelf(id, !!(lastDoc.current?.cardId === id && lastDoc.current.info.receipt), mode);
+              // 같은 공문에서 다시 누른 것은 기록을 또 남기지 않는다
+              if (!tk || tk.cardId !== id) send({ type: 'history:add', record });
+              // 과제카드 추천이 이미 떠 있어도(목록·실패·멈춤) 버튼을 누르면 다시 시작. 진행 중(결재경로·저장·읽기·편철)일 때만 막는다
+              const busy = !!tk && tk.cardId === id && ['role', 'saving', 'reading', 'running'].includes(tk.status);
+              if (tkOn && id && !busy) startSelf(id, !!(lastDoc.current?.cardId === id && lastDoc.current.info.receipt), mode);
             }}
             onAttachOpen={(cardId, names) => { setAttach({ cardId, status: 'opening', files: [] }); send({ type: 'attach:open', cardId, names }); }}
             onAttachDecline={(cardId) => setAttach({ cardId, status: 'declined', files: [] })}
