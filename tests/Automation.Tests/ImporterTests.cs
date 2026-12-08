@@ -83,6 +83,21 @@ namespace GongmunHelper.Automation.Tests
         }
 
         [Fact]
+        public void 부장교사는_부장으로_불러옴()
+        {
+            var bytes = new UTF8Encoding(true).GetBytes("성명,직위,담당업무\r\n김교무,부장교사,교무 총괄\r\n이연구,교사,\"연구부장, 교육과정\"\r\n박담임,교사,학적\r\n");
+            var r = RosterImporter.FromTables(new List<List<string[]>> { RosterImporter.CsvRows(bytes) }, RosterKind.School);
+            Assert.Equal(3, r.Rows.Count);
+            Assert.True(r.Rows[0].IsHead);
+            Assert.Equal("부장교사", r.Rows[0].Position);
+            Assert.True(r.Rows[1].IsHead);                 // 업무 첫머리가 'OO부장'
+            Assert.Equal("부장교사", r.Rows[1].Position);
+            Assert.False(r.Rows[2].IsHead);
+            Assert.Equal("교사", r.Rows[2].Position);
+            Assert.Equal("교감", RosterImporter.HeadPosition("교감", true));
+        }
+
+        [Fact]
         public void 지원하지_않는_형식은_안내()
         {
             Assert.Contains(".xlsx", RosterImporter.Import("x.xls", RosterKind.School).Problem);

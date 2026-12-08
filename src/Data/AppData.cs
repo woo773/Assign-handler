@@ -26,6 +26,14 @@ namespace GongmunHelper.Data
             History = Data.History.Prune(_store.Load("history", () => new List<HistoryRecord>()) ?? new List<HistoryRecord>(),
                 Settings.HistoryDays, DateTime.UtcNow);
             TaskCards = PruneTaskCards(_store.Load("tkcrd", () => new List<TaskCardRecord>()) ?? new List<TaskCardRecord>());
+            // 과제카드 목록은 로그인한 사람(학교·부서)마다 달라서, 프로그램을 켤 때마다 새로 읽는다
+            ClearTaskCardList();
+        }
+
+        /// <summary>저장해 둔 과제카드 목록을 지운다 (다음 공문에서 과제카드 창을 열어 새로 읽음)</summary>
+        public void ClearTaskCardList()
+        {
+            lock (_gate) _store.Delete("tkcards");
         }
 
         // ── 인증서 암호 (공문을 열 때 묻는 창에 자동 입력). 따로 DPAPI 파일에 두고, 화면(UI)으로는 보내지 않는다 ──

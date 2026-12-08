@@ -570,8 +570,11 @@ namespace GongmunHelper.Automation.Scenarios
                     throw new StopException(StopCode.ScriptError, "공문 창에서 명령이 실행되지 않아 멈췄어요.");
         }
 
+        /// <summary>'이름(직위)' 비교. 직위 '교사'와 '부장교사'는 같게 본다 (명단과 에듀파인 표기가 학교마다 다름)</summary>
         private static bool SameTitle(string a, string b) =>
-            string.Equals(Compact(a), Compact(b), StringComparison.Ordinal);
+            string.Equals(TitleKey(a), TitleKey(b), StringComparison.Ordinal);
+
+        private static string TitleKey(string s) => Compact(s).Replace("(부장교사)", "(교사)");
 
         private static string Compact(string s) => (s ?? "").Replace(" ", "").Replace(" ", "").Trim();
         private static string Trim(string s) => (s ?? "").Trim();

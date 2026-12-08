@@ -361,6 +361,11 @@ export function historyVotes(titleWords: string[], dept: string, history: Histor
   return out;
 }
 
+/** 화면에 보일 직위: 부장인데 직위가 '교사'면 '부장교사' */
+export function positionOf(s: Pick<Staff, 'position' | 'isHead'>): string {
+  return s.isHead && (s.position || '').trim() === '교사' ? '부장교사' : s.position;
+}
+
 /** 담당자의 부장 (본인이 부장이거나 부장이 지정 안 됐으면 null). headId는 부장의 staffKey. */
 export function headOf(s: Staff, staff: Staff[]): Staff | null {
   if (s.isHead || !s.headId) return null;

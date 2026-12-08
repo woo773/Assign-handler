@@ -1,7 +1,7 @@
 // 공문 한 건의 기본 결재선 제안. 공문 창 화면(Recommend)과 주무관 접수대기 목록이 같이 쓴다.
 //  - 추천 후보(역할별 후보 범위), 갈래(본인 접수·게시 종결 권유), 기본 담당자, 기본 부장(팀장)
 
-import { headOf, historyVotes, recommend, staffKey, tokenize, type Candidate, type Recommendation } from './recommend.ts';
+import { headOf, historyVotes, positionOf, recommend, staffKey, tokenize, type Candidate, type Recommendation } from './recommend.ts';
 import { assigns, classifyRoute, findMe, isAdminStaff, isVp, poolFor, SELF, suggestSelf as shouldSuggestSelf, type RouteGuess } from './roles.ts';
 import type { AttachHit } from './attachments.ts';
 import type { DeptDict, DocInfo, DutyDict, HistoryRecord, ListPage, Role, Settings, Staff } from './types.ts';
@@ -71,7 +71,8 @@ export function suggestLine(
 
 /** 결재경로설정 라디오 title과 맞춰 볼 '이름(직위)' */
 export function titleOf(s: Staff): string {
-  return s.position ? `${s.name}(${s.position})` : '';
+  const p = positionOf(s);
+  return p ? `${s.name}(${p})` : '';
 }
 
 /** 결재선 (부장·팀장 → 담당자). 부장을 넣지 않는 역할이면 담당자만 */

@@ -3,7 +3,7 @@
 // 애매하면 [열기]로 공문을 열어 평소처럼(본문·첨부까지 보고) 배부한다.
 
 import { useMemo, useState } from 'preact/hooks';
-import { headOf, needsUserId, staffKey, type Confidence } from './recommend.ts';
+import { headOf, needsUserId, positionOf, staffKey, type Confidence } from './recommend.ts';
 import { SELF } from './roles.ts';
 import { infoFromRow, lineOf, suggestLine, titleOf, type LineSuggestion } from './suggest.ts';
 import type { DeptDict, DutyDict, HistoryRecord, LinePerson, ListPage, ListState, Settings, Staff, WebRow } from './types.ts';
@@ -36,12 +36,16 @@ function assignOf(s: LineSuggestion, pick: string | undefined, staff: Staff[], h
 export function HeadToggle(props: { on: boolean; head: Staff | null; self: Staff | null; needHead?: boolean; onChange: (on: boolean) => void }) {
   const head = props.head && props.head !== props.self ? props.head : null;
   const disabled = !!props.needHead && !head;
+  /** 담당자를 아직 안 골랐는지 (부장이 없는 것과 구분해 안내) */
+  const noHandler = !props.self;
   return (
     <label class={`head-toggle ${props.on ? 'on' : ''} ${disabled ? 'off' : ''}`}
-      title={disabled ? '명단에 이 담당자의 부장이 없어요 (담당자 탭에서 부장 지정)' : '켜면 부장을 업무관리자(순번 2), 담당자를 업무담당자(순번 3)로 넣어요'}>
+      title={noHandler ? '담당자를 고르면 그 부서 부장이 나와요' : disabled ? '명단에 이 담당자의 부장이 없어요 (담당자 탭에서 부장 지정)' : '켜면 부장을 업무관리자(순번 2), 담당자를 업무담당자(순번 3)로 넣어요'}>
       <input type="checkbox" checked={props.on && !disabled} disabled={disabled}
         onChange={(e) => props.onChange((e.target as HTMLInputElement).checked)} />
-      <span>부장을 관리자로{head ? <> <b>{head.name}</b></> : disabled ? ' (부장 없음)' : ''}</span>
+      <span>부장을 관리자로{head
+        ? <> <b>{head.name}</b> <small>{positionOf(head)}{head.dept ? ` · ${head.dept}` : ''}</small></>
+        : noHandler ? ' (담당자를 고르면 나와요)' : disabled ? ' (부장 없음)' : ''}</span>
     </label>
   );
 }
@@ -270,12 +274,12 @@ function Item(props: {
               <option value="">— 담당자 —</option>
               {s.choices.slice(0, 3).length > 0 && (
                 <optgroup label="추천">
-                  {s.choices.slice(0, 3).map((c) => <option value={c.key}>{c.staff.name} {c.staff.position}</option>)}
+                  {s.choices.slice(0, 3).map((c) => <option value={c.key}>{c.staff.name} {positionOf(c.staff)}</option>)}
                 </optgroup>
               )}
               <optgroup label="전체">
                 {props.sorted.filter((x) => !choiceKeys.has(staffKey(x))).map((x) => (
-                  <option value={staffKey(x)}>{x.name} {x.position}{x.dept ? ` · ${x.dept}` : ''}</option>
+                  <option value={staffKey(x)}>{x.name} {positionOf(x)}{x.dept ? ` · ${x.dept}` : ''}</option>
                 ))}
               </optgroup>
             </select>

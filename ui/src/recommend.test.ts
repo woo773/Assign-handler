@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { headOf, needsUserId, pruneHistory, recommend, tokenize } from './recommend.ts';
+import { headOf, needsUserId, positionOf, pruneHistory, recommend, tokenize } from './recommend.ts';
 import type { HistoryRecord, Staff } from './types.ts';
 
 const S = (userId: string, name: string, duties: string, extra: Partial<Staff> = {}): Staff => ({
@@ -159,4 +159,10 @@ test('사용자ID는 명단에 동명이인이 있을 때만 꼭 필요하다', 
   assert.equal(needsUserId(list[0], list), false);   // 한 명뿐 → 이름으로 찾음
   assert.equal(needsUserId(list[1], list), true);    // 같은 이름이 또 있음
   assert.equal(needsUserId(list[3], list), false);   // 이미 ID가 있음
+});
+
+test('부장인 교사는 부장교사로 보인다', () => {
+  assert.equal(positionOf({ position: '교사', isHead: true }), '부장교사');
+  assert.equal(positionOf({ position: '교사', isHead: false }), '교사');
+  assert.equal(positionOf({ position: '장학관', isHead: true }), '장학관');
 });

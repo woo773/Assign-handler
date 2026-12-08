@@ -726,7 +726,17 @@ namespace GongmunHelper.App
                         _panel.Post(new { type = "staff:saved", staff = _data.Staff });
                         break;
                     case "settings:save":
+                    {
+                        var prev = _data.Settings;
                         _data.SaveSettings(m["settings"]?.ToObject<AppSettings>());
+                        // 역할·본인·기관이 바뀌면(다른 사람으로 작업) 과제카드 목록도 그 사람 것으로 새로 읽는다
+                        var now = _data.Settings;
+                        if (prev == null || prev.Role != now.Role || prev.Me != now.Me || prev.OrgKind != now.OrgKind)
+                        {
+                            _data.ClearTaskCardList();
+                            _panel.Post(new { type = "tkcrd:cache", at = "", cards = new object[0] });
+                        }
+                    }
                         _panel.Post(new { type = "settings:saved", settings = _data.Settings });
                         _panel.Post(new { type = "history:saved", history = _data.History });
                         // 역할이 바뀌면 읽을 목록 화면도 바뀐다

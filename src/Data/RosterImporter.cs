@@ -143,14 +143,15 @@ namespace GongmunHelper.Data
                         string duties = NormalizeDuties(string.Join(", ", dutyParts.Where(x => x.Length > 0)));
                         string userId = names.Count == 1 ? Clean(At(r, cols.Id)).Replace(" ", "") : "";
 
+                        bool head = IsHead(position, duties, kind);
                         foreach (string name in names)
                             result.Rows.Add(new ImportedStaff
                             {
                                 Name = name,
-                                Position = position,
+                                Position = HeadPosition(position, head),
                                 Dept = dept.Length > 0 ? dept : lastDept,
                                 Duties = duties,
-                                IsHead = IsHead(position, duties, kind),
+                                IsHead = head,
                                 UserId = userId,
                             });
                     }
@@ -165,6 +166,7 @@ namespace GongmunHelper.Data
                     var f = g.First();
                     f.Duties = NormalizeDuties(string.Join(", ", g.Select(x => x.Duties)));
                     f.IsHead = g.Any(x => x.IsHead);
+                    f.Position = HeadPosition(f.Position, f.IsHead);
                     if (string.IsNullOrEmpty(f.UserId)) f.UserId = g.Select(x => x.UserId).FirstOrDefault(x => x.Length > 0) ?? "";
                     return f;
                 }).ToList();
@@ -304,6 +306,12 @@ namespace GongmunHelper.Data
             }
             return names.Distinct().ToList();
         }
+
+        /// <summary>
+        /// 부장인데 직위를 '교사'로 적었으면 '부장교사'로 (에듀파인 직위 표기와 같게, 화면에도 부장교사로 보이게. 2026-12-08 사용자 지시)
+        /// </summary>
+        public static string HeadPosition(string position, bool isHead) =>
+            isHead && (position ?? "").Trim() == "교사" ? "부장교사" : position;
 
         private static bool IsHead(string position, string duties, RosterKind kind)
         {

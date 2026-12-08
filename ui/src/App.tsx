@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { inHost, onHost, send } from './bridge.ts';
-import { headOf, needsUserId, recommend, staffKey, type Candidate, type Confidence } from './recommend.ts';
+import { headOf, needsUserId, positionOf, recommend, staffKey, type Candidate, type Confidence } from './recommend.ts';
 import type {
   AssignDone, AssignStopped, BodyState, DeptDict, DocInfo, DutyDict, HistoryRecord, ImportedStaff, ListPage, ListState, OrgKind, HostMessage, LinePerson, Role, Settings, Staff, StepInfo, TaskCardCache, UpdateState, WebRow,
 } from './types.ts';
@@ -900,8 +900,8 @@ function Recommend(props: {
             {handler ? (
               <>
                 <div class="line">
-                  {head && <><span class="person">{head.name} <small>{head.position}</small></span><span class="arrow">→</span></>}
-                  <span class="person strong">{handler.name} <small>{handler.position}</small></span>
+                  {head && <><span class="person">{head.name} <small>{positionOf(head)}</small></span><span class="arrow">→</span></>}
+                  <span class="person strong">{handler.name} <small>{positionOf(handler)}</small></span>
                   {handlerIsMe && <span class="tag">나</span>}
                 </div>
                 <div class="sub">{[handler.dept, firstDuty(handler)].filter(Boolean).join(' · ')}</div>
@@ -918,7 +918,7 @@ function Recommend(props: {
                       결재 부장
                       <select value={headChoice ?? (defaultHead ? staffKey(defaultHead) : '')} onChange={(e) => setHeadChoice((e.target as HTMLSelectElement).value)}>
                         <option value="">부장 없이 (담당자만)</option>
-                        {heads.map((h) => <option value={staffKey(h)}>{h.name} {h.position}{h.dept ? ` · ${h.dept}` : ''}</option>)}
+                        {heads.map((h) => <option value={staffKey(h)}>{h.name} {positionOf(h)}{h.dept ? ` · ${h.dept}` : ''}</option>)}
                       </select>
                     </label>
                   </div>
@@ -943,7 +943,7 @@ function Recommend(props: {
             <select value={handlerId} onChange={(e) => setHandlerId((e.target as HTMLSelectElement).value)}>
               <option value="">— 담당자 선택 —</option>
               {[...staff].sort((a, b) => a.name.localeCompare(b.name, 'ko')).map((s) => (
-                <option value={staffKey(s)}>{s.name} {s.position}{s.dept ? ` · ${s.dept}` : ''}{needsUserId(s, staff) ? ' (동명이인 · ID 필요)' : ''}</option>
+                <option value={staffKey(s)}>{s.name} {positionOf(s)}{s.dept ? ` · ${s.dept}` : ''}{needsUserId(s, staff) ? ' (동명이인 · ID 필요)' : ''}</option>
               ))}
             </select>
           </label>
@@ -1321,7 +1321,7 @@ function SettingsView(props: {
         명단에서 나
         <select value={s.me} onChange={(e) => setS({ ...s, me: (e.target as HTMLSelectElement).value })}>
           <option value="">— 고르지 않음 —</option>
-          {sorted.map((p) => <option value={staffKey(p)}>{p.name} {p.position}{p.dept ? ` · ${p.dept}` : ''}</option>)}
+          {sorted.map((p) => <option value={staffKey(p)}>{p.name} {positionOf(p)}{p.dept ? ` · ${p.dept}` : ''}</option>)}
         </select>
         <small class="muted" style={{ display: 'block' }}>
           {props.staff.length === 0

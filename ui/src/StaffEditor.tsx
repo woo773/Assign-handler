@@ -30,10 +30,14 @@ export function parsePasted(text: string): Staff[] {
     .split(/\r?\n/)
     .map((l) => l.split('\t').map((c) => c.trim()))
     .filter((c) => c.length >= 2 && c[0] && c[0] !== '이름' && c[0] !== '성명');
-  return linkHeads(rows.map((c) => ({
-    name: c[0], position: c[1] || '교사', dept: c[2] || '', userId: c[3] || '',
-    duties: (c[4] || '').replace(/\s*;\s*/g, ', '), isHead: /^(o|ㅇ|부장|y|yes|1|true)$/i.test(c[5] || ''), headId: '',
-  })));
+  return linkHeads(rows.map((c) => {
+    const isHead = /^(o|ㅇ|부장|y|yes|1|true)$/i.test(c[5] || '') || (c[1] || '').includes('부장');
+    const position = isHead && (c[1] || '교사') === '교사' ? '부장교사' : c[1] || '교사';
+    return {
+      name: c[0], position, dept: c[2] || '', userId: c[3] || '',
+      duties: (c[4] || '').replace(/\s*;\s*/g, ', '), isHead, headId: '',
+    };
+  }));
 }
 
 /**
@@ -178,12 +182,21 @@ export function StaffEditor(props: {
         <input class="search" type="search" placeholder="이름·부서·업무로 찾기" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
       )}
 
+      <datalist id="position-list">
+        {['교감', '부장교사', '교사', '실무사', '장학사', '주무관', '팀장'].map((p) => <option value={p} />)}
+      </datalist>
+
       <div class="staff-list">
         {shown.map(({ r, i }) => (
           <div class={`staff-row card ${needsUserId(r, rows) ? 'no-id' : ''}`} key={i}>
             <div class="grid2">
               <input aria-label="이름" placeholder="이름" value={r.name} onInput={(e) => update(i, { name: (e.target as HTMLInputElement).value })} />
-              <input aria-label="직위" placeholder="직위" value={r.position} onInput={(e) => update(i, { position: (e.target as HTMLInputElement).value })} />
+              <input aria-label="직위" placeholder="직위" list="position-list" value={r.position}
+                onInput={(e) => {
+                  const position = (e.target as HTMLInputElement).value;
+                  // 직위를 '부장교사'로 고르면 부장 체크도 같이
+                  update(i, position.trim() === '부장교사' ? { position, isHead: true, headId: '' } : { position });
+                }} />
               <input aria-label="부서" placeholder="부서" value={r.dept} onInput={(e) => update(i, { dept: (e.target as HTMLInputElement).value })} />
               <input aria-label="사용자ID" placeholder={needsUserId(r, rows) ? '에듀파인 사용자ID (필요)' : '에듀파인 사용자ID (동명이인만)'} value={r.userId} spellcheck={false}
                 onInput={(e) => update(i, { userId: (e.target as HTMLInputElement).value.trim() })} />
@@ -192,7 +205,13 @@ export function StaffEditor(props: {
               onInput={(e) => update(i, { duties: (e.target as HTMLInputElement).value })} />
             <div class="row between">
               <label class="inline">
-                <input type="checkbox" checked={r.isHead} onChange={(e) => update(i, { isHead: (e.target as HTMLInputElement).checked, headId: '' })} /> 부장
+                <input type="checkbox" checked={r.isHead} onChange={(e) => {
+                  const isHead = (e.target as HTMLInputElement).checked;
+                  // 교사 ↔ 부장교사 직위도 같이 바꾼다
+                  const p = r.position.trim();
+                  const position = isHead && p === '교사' ? '부장교사' : !isHead && p === '부장교사' ? '교사' : r.position;
+                  update(i, { isHead, headId: '', position });
+                }} /> 부장
               </label>
               {!r.isHead && (
                 <select aria-label="결재 부장" value={r.headId} onChange={(e) => update(i, { headId: (e.target as HTMLSelectElement).value })}>
