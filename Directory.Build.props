@@ -10,7 +10,7 @@
     <RootNamespace>GongmunHelper</RootNamespace>
     <Company>북부교육지원청 초등교육지원과</Company>
     <Product>공문 배부 도우미</Product>
-    <Version>0.4.16</Version>
+    <Version>0.4.17</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />

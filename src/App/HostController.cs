@@ -989,7 +989,9 @@ namespace GongmunHelper.App
                     var reader = new DocCardReader(_sel);
                     var step = DocCardReader.FindCurrentStep(reader.ApprLineCells(card.Page));
                     string manager = _sel.ReportCours.Option("chargeManager"), handler = _sel.ReportCours.Option("chargeHandler");
-                    if (step == null || step.Method != manager) { state = "ok"; return; }   // 업무관리자가 아니면 그대로
+                    // 업무관리자가 아니면 그대로 (로그에는 이름 없이 판단만)
+                    Log.Info("self.check", step == null ? "unknown" : step.Method == manager ? "manager" : step.Method == handler ? "handler" : "other");
+                    if (step == null || step.Method != manager) { state = "ok"; return; }
 
                     // 나: 결재선의 처리자 이름. 명단의 '나'와 이름이 같으면 그 사용자ID로, 아니면 명단에서 이름이 하나뿐인 사람, 그래도 없으면 이름 검색
                     string name = step.Name;

@@ -144,20 +144,46 @@ namespace GongmunHelper.Automation.Reading
             return rows;
         }
 
-        /// <summary>현재 결재선 표(apprLines)의 줄마다 칸 글자 (머리글 줄 포함)</summary>
+        /// <summary>
+        /// 현재 결재선 표의 줄마다 칸 글자. 머리글 줄(apprLinesHeader)은 몸통(TBODY apprLines) 밖에 있어 따로 읽어 맨 앞에 둔다.
+        /// </summary>
         public List<List<string>> ApprLineCells(IePage page)
         {
             var rows = new List<List<string>>();
+            if (_s.HasElement("apprLinesHeader"))
+            {
+                dynamic head = page.El(_s.Id("apprLinesHeader"));
+                if (head != null)
+                {
+                    var h = RowCells(head);
+                    if (h.Count > 0) rows.Add(h);
+                }
+            }
             dynamic el = page.El(_s.Id("apprLines"));
             if (el == null) return rows;
             foreach (var tr in IePage.Tags(el, "TR"))
             {
-                var cells = new List<string>();
-                foreach (var c in IePage.Tags(tr, "TH")) cells.Add(Squash(IePage.TextOf(c) ?? ""));
-                foreach (var c in IePage.Tags(tr, "TD")) cells.Add(Squash(IePage.TextOf(c) ?? ""));
+                var cells = RowCells(tr);
                 if (cells.Count > 0) rows.Add(cells);
             }
             return rows;
+        }
+
+        /// <summary>한 줄의 칸(TH·TD) 글자, 화면 순서대로</summary>
+        private static List<string> RowCells(dynamic tr)
+        {
+            var cells = new List<string>();
+            try
+            {
+                foreach (dynamic c in tr.cells) cells.Add(Squash(IePage.TextOf(c) ?? ""));
+            }
+            catch
+            {
+                cells.Clear();
+                foreach (var c in IePage.Tags(tr, "TH")) cells.Add(Squash(IePage.TextOf(c) ?? ""));
+                foreach (var c in IePage.Tags(tr, "TD")) cells.Add(Squash(IePage.TextOf(c) ?? ""));
+            }
+            return cells;
         }
 
         /// <summary>
@@ -175,12 +201,23 @@ namespace GongmunHelper.Automation.Reading
                 state = rows[r].FindIndex(x => x == "처리상태");
                 if (method >= 0 && who >= 0 && state >= 0) hi = r;
             }
-            if (hi < 0) return null;
-            int need = Math.Max(method, Math.Max(who, state));
-            var now = rows.Skip(hi + 1).Where(c => c.Count > need && c[state] == "진행").ToList();
-            if (now.Count != 1) return null;
-            return new CurrentStep { Method = now[0][method], Person = now[0][who] };
+            if (hi >= 0)
+            {
+                int need = Math.Max(method, Math.Max(who, state));
+                var now = rows.Skip(hi + 1).Where(c => c.Count > need && c[state] == "진행").ToList();
+                return now.Count == 1 ? new CurrentStep { Method = now[0][method], Person = now[0][who] } : null;
+            }
+            // 머리글을 못 읽었을 때: '진행' 칸이 있는 줄이 꼭 하나이면, 그 줄의 업무역할 칸과 '이름(가린ID)' 칸
+            var live = rows.Where(c => c.Contains("진행")).ToList();
+            if (live.Count != 1) return null;
+            string m = live[0].FirstOrDefault(x => x == "업무관리자" || x == "업무담당자");
+            string p = live[0].FirstOrDefault(x => PersonCell.IsMatch(x));
+            return m == null || p == null ? null : new CurrentStep { Method = m, Person = p };
         }
+
+        /// <summary>처리자 칸 '임경진(jin2****)'</summary>
+        private static readonly System.Text.RegularExpressions.Regex PersonCell =
+            new System.Text.RegularExpressions.Regex(@"^[^()\s]+\s*\([^()]*\*+[^()]*\)$");
 
         /// <summary>
         /// 대국민공개여부·공개제한근거(호)·공개제한사유. 문서관리카드에는 보기용(…View)과 고치기용 두 벌이 있어

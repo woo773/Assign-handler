@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.08-1",
+  "version": "2026.12.08-2",
   "comment": "K-에듀파인 공문 창(WXSClient) 요소 ID. 코드에는 ID를 박지 않고 이 파일만 읽는다. 원격 업데이트 대상.",
   "process": "WXSClient",
   "ieServerClass": "Internet Explorer_Server",
@@ -25,6 +25,7 @@
         "reportCoursTop": "reportcours",
         "myReportCours": "streReportCours",
         "apprLines": "apprLines",
+        "apprLinesHeader": "apprLinesHeader",
         "viewerTab": "id-tabarea02",
         "viewerAppoint": "btnCnrsAppn",
         "viewerList": "viewerList",

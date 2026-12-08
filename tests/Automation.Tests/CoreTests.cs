@@ -249,6 +249,13 @@ namespace GongmunHelper.Automation.Tests
             Assert.Equal("업무관리자", s.Method);
             Assert.Equal("김하늘", s.Name);
 
+            // 머리글이 없어도(몸통만 읽힘) '진행' 줄의 업무역할·처리자를 찾는다
+            var body = rows.GetRange(1, rows.Count - 1);
+            var b = GongmunHelper.Automation.Reading.DocCardReader.FindCurrentStep(body);
+            Assert.NotNull(b);
+            Assert.Equal("업무관리자", b.Method);
+            Assert.Equal("김하늘", b.Name);
+
             rows[1][4] = "완료";   // 진행 줄이 없으면 모름
             Assert.Null(GongmunHelper.Automation.Reading.DocCardReader.FindCurrentStep(rows));
         }
