@@ -103,15 +103,21 @@ export function ReceiptList(props: {
       <ul class="plain rlist-items">
         {approvals.map((row) => (
           <li key={row.key} class="ritem">
-            <div class="ritem-top"><p class="doc-title" title={row.title}>{row.title}</p></div>
+            <div class="ritem-top">
+              {simple
+                ? <TitleLink row={row} onOpen={props.onOpen} hint="눌러서 문서를 열어요. 내용을 확인한 뒤 [결재하기]나 F7을 누르면 문서처리까지 해요" />
+                : <p class="doc-title" title={row.title}>{row.title}</p>}
+            </div>
             <p class="doc-meta">
               {row.kind && <span>{row.kind}</span>}
               {row.drafter && <span>{row.drafter}</span>}
               {row.dept && <span>{row.dept}</span>}
             </p>
-            <div class="row">
-              <button class="secondary sm" onClick={() => props.onOpen(row)} title="문서를 열어요. 내용을 확인한 뒤 [결재하기]나 F7을 누르면 문서처리까지 해요">열어서 결재</button>
-            </div>
+            {!simple && (
+              <div class="row">
+                <button class="secondary sm" onClick={() => props.onOpen(row)} title="문서를 열어요. 내용을 확인한 뒤 [결재하기]나 F7을 누르면 문서처리까지 해요">열어서 결재</button>
+              </div>
+            )}
           </li>
         ))}
       </ul>
@@ -186,14 +192,12 @@ export function ReceiptList(props: {
       <ul class="plain rlist-items">
         {sugs.map(({ row, info, s }) => simple ? (
           <li key={row.key} class="ritem">
-            <div class="ritem-top"><p class="doc-title" title={row.title}>{row.title}</p></div>
+            {/* 교사·장학사: [열기] 버튼 없이 제목을 누르면 열린다 (2026-12-10 사용자 요청) */}
+            <div class="ritem-top"><TitleLink row={row} onOpen={props.onOpen} hint="눌러서 공문을 열어요" /></div>
             <p class="doc-meta">
               {row.dept && <span>{row.dept}</span>}
               {row.docNo && <span>{row.docNo}</span>}
             </p>
-            <div class="row">
-              <button class="secondary sm" onClick={() => props.onOpen(row)} title="공문을 열어요">열기</button>
-            </div>
           </li>
         ) : (
           <Item key={row.key} row={row} s={s} selfTag={T.selfTag} selfDone={T.selfDone} staff={staff} sorted={sorted}
@@ -325,5 +329,15 @@ function Item(props: {
         </>
       )}
     </li>
+  );
+}
+
+/** 교사·장학사 목록: [열기] 버튼 대신 하이퍼링크처럼 누르는 제목 */
+function TitleLink(props: { row: WebRow; onOpen: (row: WebRow) => void; hint: string }) {
+  const { row } = props;
+  return (
+    <button type="button" class="doc-title title-link" title={`${row.title}\n${props.hint}`} onClick={() => props.onOpen(row)}>
+      {row.title}
+    </button>
   );
 }
