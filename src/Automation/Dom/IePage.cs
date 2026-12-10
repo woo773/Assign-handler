@@ -117,6 +117,30 @@ namespace GongmunHelper.Automation.Dom
 
         public bool Exists(string id) => El(id) != null;
 
+        /// <summary>
+        /// 지금 커서가 글을 쓰는 칸(입력칸·글상자·선택칸·편집기 iframe/ActiveX·편집 가능 영역)에 있는가.
+        /// 읽지 못하면 true (모르면 '쓰는 중'으로 보아 Enter를 가로채지 않는다).
+        /// </summary>
+        public bool ActiveElementEditable()
+        {
+            try
+            {
+                object o = Document.activeElement;
+                if (o == null || o is DBNull) return false;
+                dynamic e = o;
+                string tag = ((string)e.tagName ?? "").ToUpperInvariant();
+                if (tag == "TEXTAREA" || tag == "SELECT" || tag == "IFRAME" || tag == "FRAME" || tag == "OBJECT" || tag == "EMBED") return true;
+                if (tag == "INPUT")
+                {
+                    string type = (Prop(e, "type") ?? "text").ToLowerInvariant();
+                    return !(type == "button" || type == "submit" || type == "reset" || type == "checkbox" || type == "radio" || type == "image" || type == "hidden");
+                }
+                try { if ((bool)e.isContentEditable) return true; } catch { }
+                return false;
+            }
+            catch { return true; }
+        }
+
         /// <summary>요소의 보이는 글자. 입력칸이면 value.</summary>
         public string Text(string id) => TextOf(El(id));
 

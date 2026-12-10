@@ -45,6 +45,10 @@ namespace GongmunHelper.App
         private object _activeBody;   // 본문은 메모리에만 (UI가 다시 읽힐 때 재전송용)
         private bool _bodyBusy;
         private bool _running;
+        /// <summary>지금 공문 창이 기안 문서(결재선에 '기안' 줄, '접수' 줄 없음)인가 — 추천 대신 [결재하기](F7)</summary>
+        private bool _activeDrafted;
+        /// <summary>패널의 [지정하기]를 지금 누를 수 있는 공문 창 (UI가 assign:ready로 알려 줌). Enter 단축키를 켤 때 씀</summary>
+        private string _assignReadyCard;
         /// <summary>공람그룹 목록 (공람지정 창에서 한 번 읽어 프로그램이 켜져 있는 동안만 쓴다. 저장하지 않음)</summary>
         private object _viewerGroups;
         private int _viewerGroupTries;
@@ -152,6 +156,8 @@ namespace GongmunHelper.App
             _tray.OpenLogs += () => { try { Directory.CreateDirectory(Log.Directory); System.Diagnostics.Process.Start("explorer.exe", Log.Directory); } catch { } };
             _tray.Exit += () => System.Windows.Application.Current.Shutdown();
             _panel.HotkeyPressed += TogglePanel;
+            _panel.ApproveHotkeyPressed += OnApproveHotkey;
+            _panel.AssignHotkeyPressed += OnAssignHotkey;
 
             if (_demo)
             {
@@ -355,6 +361,11 @@ namespace GongmunHelper.App
         {
             bool on = fg != IntPtr.Zero && (_watcher.IsWxsWindow(fg) || (_web != null && _web.LooksLikeEdufine(fg)));
             _panel.SetHotkey(on);
+            // F7 (기안 문서 결재): 그 기안 문서 창이 바로 앞에 있을 때만 (다른 창·프로그램의 F7은 막지 않음)
+            _panel.SetApproveHotkey(fg != IntPtr.Zero && fg == _active && _activeDrafted && !_running);
+            // Enter ([지정하기]): 그 공문 창이 바로 앞에 있고 [지정하기]를 누를 수 있을 때만
+            _panel.SetAssignHotkey(fg != IntPtr.Zero && fg == _active && !_activeDrafted && !_running
+                                   && _assignReadyCard != null && _assignReadyCard == _activeCardId);
         }
 
         // ── 크롬 목록에서 배부 (주무관: 접수대기, 교감: 결재대기) ──────
@@ -425,6 +436,7 @@ namespace GongmunHelper.App
         {
             key = r.Key, title = r.Title, docNo = r.DocNo, dept = r.Dept, drafter = r.Drafter, received = r.Received, kind = r.Kind ?? "",
             @checked = r.Checked,
+            approval = r.Approval,
         };
 
         private static string CheckSig(IEnumerable<WebRow> rows) => string.Join("\n", rows.Where(r => r.Checked).Select(r => r.Key));
@@ -503,6 +515,7 @@ namespace GongmunHelper.App
             if (_data.Settings.Role == "teacher" || _data.Settings.Role == "officer" || _data.Settings.Role == "lead") return;
             var row = _demo ? new WebRow { Title = "", DocNo = "" } : RowOf(m);
             if (row == null) { _panel.Post(new { type = "error", message = "목록이 바뀌었어요. 목록을 새로 읽어 주세요." }); return; }
+            if (row.Approval) { _panel.Post(new { type = "error", message = "결재할 문서라서 배부하지 않아요. [열기]로 열어 결재해 주세요." }); return; }
             var plan = BuildPlan(m);
             if (plan == null) return;
             var record = m["record"]?.ToObject<HistoryRecord>();
@@ -590,6 +603,7 @@ namespace GongmunHelper.App
             _active = hwnd;
             _activeCardId = CardId(hwnd);
             _activeDoc = dto;
+            _activeDrafted = false;
             _activeBody = null;
             _panel.DockTo(hwnd, makeRoom: true);
             _panel.Post(new { type = "list:opened", cardId = _activeCardId });
@@ -623,7 +637,7 @@ namespace GongmunHelper.App
                 _ui.BeginInvoke(new Action(() =>
                 {
                     if (_pendingOpen == null || _pendingOpen.Row != want) return;
-                    if (same) { StartListAssign(hwnd, DocDto(got, receipt)); return; }
+                    if (same) { StartListAssign(hwnd, DocDto(got, receipt, false)); return; }
                     FailListOpen(StopCode.PreconditionFailed, "열린 공문 창이 목록에서 고른 공문과 달라서 지정하지 않고 멈췄어요. 공문 창을 확인해 주세요.");
                 }));
                 return;
@@ -637,6 +651,7 @@ namespace GongmunHelper.App
                 _active = hwnd;
                 _activeCardId = id;
                 _activeDoc = null;
+                _activeDrafted = false;
                 _panel.Post(new { type = "doc:reading", cardId = id });
                 _panel.DockTo(hwnd, makeRoom: true);
             }));
@@ -645,18 +660,22 @@ namespace GongmunHelper.App
             DocInfo info;
             try { info = new DocCardReader(_sel).Read(card.Page); }
             catch (Exception) { Log.Warn("app.read_failed"); return; }
-            object dto = DocDto(info, receipt);
-            Log.Info("app.doc_read", (int)info.ElapsedMs, info.Missing.Count, receipt);
+            bool drafted = !receipt && Drafted(info);
+            object dto = DocDto(info, receipt, drafted);
+            Log.Info("app.doc_read", (int)info.ElapsedMs, info.Missing.Count, receipt, drafted);
 
-            bool readBody = _data.Settings.AutoBody;
+            // 기안 문서는 배부하지 않으니 본문·공람그룹을 읽지 않는다 (결재만)
+            bool readBody = _data.Settings.AutoBody && !drafted;
             // 공람그룹 목록: 프로그램을 켠 뒤 아직 못 읽었으면 이 공문 창의 공람지정 창에서 한 번 읽는다 (결재대기 카드만)
-            bool readGroups = !receipt && _sel.CnrsAppn != null;
+            bool readGroups = !receipt && !drafted && _sel.CnrsAppn != null;
             _ui.Invoke(new Action(() =>
             {
                 if (_active != hwnd) { readBody = false; readGroups = false; return; }
                 _activeDoc = dto;
+                _activeDrafted = drafted;
                 _activeBody = null;
                 _panel.Post(new { type = "doc", cardId = id, info = dto });
+                UpdateHotkey(NativeUi.GetForegroundWindow());
                 readGroups = readGroups && _viewerGroups == null && _viewerGroupTries < 3 && !_running;
                 if (readBody && !_running) { _bodyBusy = true; _panel.Post(new { type = "doc:body", cardId = id, state = "reading" }); }
                 else readBody = false;
@@ -707,7 +726,9 @@ namespace GongmunHelper.App
             _active = IntPtr.Zero;
             _activeCardId = null;
             _activeDoc = null;
+            _activeDrafted = false;
             _activeBody = null;
+            UpdateHotkey(NativeUi.GetForegroundWindow());
             // 주무관·교감: [접수]·[결재올림] 뒤 공문 창을 닫으면 크롬 목록 옆으로 돌아가 목록을 새로 읽는다
             if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin) && !_webHiddenByUser)
             {
@@ -800,6 +821,11 @@ namespace GongmunHelper.App
                     case "list:open": OnListOpen(m); break;
                     case "list:check": OnListCheck(m); break;
                     case "self:prepare": OnSelfPrepare(m); break;
+                    case "draft:approve": OnDraftApprove(m); break;
+                    case "assign:ready":
+                        _assignReadyCard = (bool?)m["on"] == true ? (string)m["cardId"] : null;
+                        if (!_demo) UpdateHotkey(NativeUi.GetForegroundWindow());
+                        break;
                     case "list:assign": OnListAssign(m); break;
                     case "finish:read": OnFinishRead(m); break;
                     case "finish:process": OnFinishProcess(m); break;
@@ -1018,6 +1044,7 @@ namespace GongmunHelper.App
             var th = new Thread(() =>
             {
                 string state = "ok", msg = null;
+                IntPtr tkOpen = IntPtr.Zero;
                 try
                 {
                     var wins = new WxsWindows(_sel);
@@ -1056,6 +1083,10 @@ namespace GongmunHelper.App
                     if (!ok) throw new StopException(StopCode.VerifyTimeout, "결재경로에서 업무담당자로 바뀌었는지 확인하지 못했어요.");
                     Log.Info("self.to_handler_done", (int)r.ElapsedMs);
                     state = "changed";
+                    // 업무담당자가 되면 에듀파인이 과제카드선택 창을 스스로 띄울 때가 있다 → 이 창을 패널 추천으로 이어받는다
+                    // (지정 중이라 창 감시가 넘긴 창이다. 그대로 두면 사람이 거기서 한 번, 패널에서 또 한 번 고르게 된다)
+                    Waiter.Until(() => (tkOpen = TaskCardScenario.FindDialog(_sel, wins, hwnd)?.TopHwnd ?? IntPtr.Zero) != IntPtr.Zero, 1500, 150);
+                    if (tkOpen != IntPtr.Zero) Log.Info("self.tkcrd_auto_opened");
                 }
                 catch (StopException ex)
                 {
@@ -1072,11 +1103,123 @@ namespace GongmunHelper.App
                 finally
                 {
                     string st = state, ms = msg;
-                    _ui.BeginInvoke(new Action(() => { _running = false; reply(st, ms); }));
+                    IntPtr dlg = tkOpen;
+                    _ui.BeginInvoke(new Action(() =>
+                    {
+                        _running = false;
+                        reply(st, ms);
+                        if (dlg != IntPtr.Zero && NativeUi.IsWindow(dlg) && _tkDlg != dlg) OnTaskCardOpened(dlg, hwnd);
+                    }));
                 }
             }) { IsBackground = true, Name = "gh-self-handler" };
             th.SetApartmentState(ApartmentState.STA);
             th.Start();
+        }
+
+        /// <summary>
+        /// Enter: 공문 창이 앞에 있을 때 패널의 [지정하기]. 공문 창의 입력칸(키워드·문서요지 등)에 커서가 있으면
+        /// 지정하지 않고 알린다 (Enter는 이 프로그램이 받았으므로 그 칸에는 들어가지 않는다).
+        /// </summary>
+        private void OnAssignHotkey()
+        {
+            IntPtr hwnd = _active;
+            string cardId = _activeCardId;
+            if (_running || hwnd == IntPtr.Zero || cardId == null || _assignReadyCard != cardId) return;
+            RunSta("gh-enter", () =>
+            {
+                bool typing = true;
+                var card = new WxsWindows(_sel).FindDocCards().FirstOrDefault(c => c.TopHwnd == hwnd);
+                if (card != null) typing = card.Page.ActiveElementEditable();
+                Log.Info("assign.hotkey", typing);
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    if (_activeCardId != cardId || _running) return;
+                    if (typing) { _panel.Post(new { type = "error", message = "공문 창의 입력칸에 커서가 있어서 Enter로 지정하지 않았어요. 빈 곳을 한 번 누른 뒤 Enter를 누르거나 [지정하기]를 눌러 주세요." }); return; }
+                    _panel.Post(new { type = "assign:hotkey", cardId });
+                }));
+            });
+        }
+
+        // ── 기안 문서 결재 (2026-12-10 사용자 지시) ─────────────────
+
+        /// <summary>F7: 기안 문서 창이 앞에 있을 때. 패널을 보이고 UI에 알린다 (UI가 그 공문의 [결재하기]와 같은 흐름을 보냄).</summary>
+        private void OnApproveHotkey()
+        {
+            if (!_activeDrafted || _running || _active == IntPtr.Zero || !NativeUi.IsWindow(_active)) return;
+            Log.Info("draft.hotkey");
+            if (!_panel.IsVisible || _panel.DockedTo != _active) _panel.DockTo(_active, makeRoom: true);
+            _panel.Post(new { type = "draft:hotkey", cardId = _activeCardId });
+        }
+
+        /// <summary>
+        /// 기안 문서 [결재하기]: [문서처리] → 문서처리 창(처리구분 '결재'가 골라짐, 의견 빈칸) [확인] → "문서를 결재하시겠습니까 ?".
+        /// 사용자가 패널의 버튼이나 F7을 눌렀을 때만. 누르기 직전에 결재선을 다시 읽어 기안 문서인지 확인한다.
+        /// [결재올림](sanctndoc)은 누르지 않는다. 다른 처리구분·의견·허용 목록에 없는 알림창이면 멈춘다.
+        /// </summary>
+        private void OnDraftApprove(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            Action<string, string> reply = (state, msg) => _panel.Post(new { type = "draft:result", cardId, state, message = msg });
+            if (_demo) { reply("done", "결재를 마쳤어요. (시연)"); return; }
+            if (_running || _tkRunning || _saveRunning || _finishRunning || _bodyBusy) { reply("failed", "다른 작업을 하는 중이에요. 잠시 뒤 다시 눌러 주세요."); return; }
+            if (cardId == null || cardId != _activeCardId || _active == IntPtr.Zero || !_activeDrafted)
+            {
+                reply("failed", "공문 창이 바뀌었어요. 공문을 다시 열어 주세요.");
+                return;
+            }
+            IntPtr hwnd = _active;
+            _running = true;
+            _finishRunning = true;   // 이 사이에 뜨는 인증서 창에는 암호를 넣지 않는다
+            UpdateHotkey(NativeUi.GetForegroundWindow());
+            Log.Info("draft.approve_start");
+            RunSta("gh-draft", () =>
+            {
+                string state = "failed", msg = null;
+                try
+                {
+                    var wins = new WxsWindows(_sel);
+                    var card = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == hwnd);
+                    if (card == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못했어요.");
+                    // 사전조건: 결재대기 카드이고, 지금도 결재선이 기안 문서 모양인가
+                    if (_sel.DocCard.IsReceiptUrl(card.Page.Url)) throw new StopException(StopCode.PreconditionFailed, "접수 전 공문이라 결재하지 않았어요.");
+                    var methods = DocCardReader.LineMethods(new DocCardReader(_sel).ApprLineCells(card.Page));
+                    if (!DocCardReader.IsDrafted(methods, _sel.DocCard.OptionOr("lineMethodDraft", "기안"), _sel.DocCard.OptionOr("lineMethodReceipt", "접수")))
+                        throw new StopException(StopCode.PreconditionFailed, "기안 문서인지 확인하지 못해서 누르지 않았어요. 직접 처리해 주세요.");
+                    if (!SanctnFinish.Applicable(_sel, card))
+                        throw new StopException(StopCode.PreconditionFailed, "이 공문 창에는 [문서처리] 버튼이 없어요. 직접 처리해 주세요.");
+                    var sf = new SanctnFinish(_sel, wins, new AlertGuard(wins, _rules));
+                    sf.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new
+                    {
+                        type = "draft:step", cardId,
+                        step = new { index = e.Index, total = e.Total, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() },
+                    })));
+                    sf.Run(card);
+                    state = "done";
+                    msg = "결재를 마쳤어요.";
+                    Log.Info("draft.approve_done");
+                }
+                catch (StopException ex)
+                {
+                    Log.Warn("draft.approve_stopped", ex.StepCode ?? "");
+                    msg = ex.UserMessage + (ex.Detail != null ? " (" + ex.Detail + ")" : "");
+                }
+                catch (Exception)
+                {
+                    Log.Error("draft.approve_unexpected");
+                    msg = "결재하지 못했어요. 공문 창에서 직접 처리해 주세요.";
+                }
+                string st = state, ms = msg;
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    _running = false;
+                    _finishRunning = false;
+                    reply(st, ms);
+                    // 결재해서 공문 창이 닫혔으면 평소 '창 닫힘'과 같이 (목록 옆으로 돌아가 새로 읽기). 지정 중이라 미뤄 둔 처리
+                    if (_active == hwnd && !NativeUi.IsWindow(hwnd)) OnCardClosed(hwnd);
+                    else EnsureVisibleAfterRun();
+                    UpdateHotkey(NativeUi.GetForegroundWindow());
+                }));
+            });
         }
 
         /// <summary>지금(또는 방금) 돌린 결재선 계획. 멈춘 사람의 열쇠·이름 검색으로 알아낸 ID를 꺼낼 때 씀.</summary>
@@ -1252,7 +1395,8 @@ namespace GongmunHelper.App
 
         /// <summary>
         /// 문서관리카드의 [PC저장](💾)을 눌러 저장 창을 띄우고, 사람이 저장을 마쳐 그 창들이 모두 닫힐 때까지 기다린다.
-        /// 저장 창 안의 선택·폴더·알림은 누르지 않는다. 끝나면 UI가 과제카드 창을 띄운다 (본인 접수 '저장 후 편철').
+        /// 저장 창 안의 선택·폴더·알림은 누르지 않는다. 본인 접수 '편철 후 저장'에서 과제카드를 편철한 뒤에 부른다
+        /// (업무담당자는 과제카드가 없으면 에듀파인이 PC저장 전에 과제카드선택 창을 먼저 띄워서 두 번 고르게 됐다. 2026-12-09 요청).
         /// </summary>
         private void OnSavePc(JObject m)
         {
@@ -1284,7 +1428,7 @@ namespace GongmunHelper.App
                     if (!doc.IsAlive) throw new StopException(StopCode.WindowClosed, "공문 창이 닫혔어요.");
                     if (!opened || !wins.TopWindows().Any(h => !before.Contains(h)))
                         throw new StopException(StopCode.VerifyTimeout, "PC저장 창이 열리지 않았어요. 💾 버튼을 직접 눌러 주세요.");
-                    _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "savepc:result", cardId, state = "waiting", message = "PC저장 창에서 저장을 마쳐 주세요. 창이 모두 닫히면 과제카드를 띄워요." })));
+                    _ui.BeginInvoke(new Action(() => _panel.Post(new { type = "savepc:result", cardId, state = "waiting", message = "PC저장 창에서 저장을 마쳐 주세요. 창이 모두 닫히면 공개 여부를 보여 드려요." })));
                     // 2) 사람이 저장을 마치고 새로 뜬 창(저장·폴더 고르기·알림)이 모두 닫힐 때까지. 1.5초 동안 조용해야 끝으로 본다
                     var quiet = System.Diagnostics.Stopwatch.StartNew();
                     bool finished = Waiter.Until(() =>
@@ -1438,6 +1582,15 @@ namespace GongmunHelper.App
             var dc = _sel.DocCard;
             RunSta("gh-tkcrd-open", () =>
             {
+                // 과제카드 창이 이미 떠 있으면(결재경로를 바꾼 뒤 에듀파인이 스스로 띄운 창 등) 돋보기를 또 누르지 않고 그 창을 읽는다.
+                // 모달이 떠 있는 동안 돋보기를 누르면 창이 닫힌 뒤에 하나 더 뜬다.
+                var open = TaskCardScenario.FindDialog(_sel, new WxsWindows(_sel), card);
+                if (open != null)
+                {
+                    Log.Info("tkcrd.open_adopt");
+                    _ui.BeginInvoke(new Action(() => OnTaskCardOpened(open.TopHwnd, card)));
+                    return;
+                }
                 var doc = new WxsWindows(_sel).FindDocCards().FirstOrDefault(c => c.TopHwnd == card);
                 string problem = null;
                 if (doc == null) problem = "공문 창을 찾지 못했어요.";
@@ -1991,9 +2144,14 @@ namespace GongmunHelper.App
 
         private static string CardId(IntPtr h) => h.ToInt64().ToString("X");
 
-        private static object DocDto(DocInfo d, bool receipt) => new
+        /// <summary>기안 문서인가 (결재선의 처리방법으로 판단, 낱말은 selectors.json)</summary>
+        private bool Drafted(DocInfo d) =>
+            DocCardReader.IsDrafted(d.LineMethods, _sel.DocCard.OptionOr("lineMethodDraft", "기안"), _sel.DocCard.OptionOr("lineMethodReceipt", "접수"));
+
+        private static object DocDto(DocInfo d, bool receipt, bool drafted) => new
         {
             receipt,
+            draft = drafted,
             title = d.Title ?? "",
             origDept = d.OrigDraftDept ?? "",
             senderInst = d.SenderInstitution ?? "",

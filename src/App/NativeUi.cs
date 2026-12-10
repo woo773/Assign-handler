@@ -61,7 +61,7 @@ namespace GongmunHelper.App
         [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
         public const int WM_HOTKEY = 0x0312;
-        public const uint MOD_NOREPEAT = 0x4000, VK_F8 = 0x77;
+        public const uint MOD_NOREPEAT = 0x4000, VK_F8 = 0x77, VK_F7 = 0x76, VK_RETURN = 0x0D;
 
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
 

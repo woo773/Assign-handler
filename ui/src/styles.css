@@ -245,6 +245,8 @@ fieldset.kind small { font-size: 12px; }
 .card.self .row { gap: 8px; flex-wrap: wrap; align-items: center; }
 /* 교사: 내 업무가 맞아요 */
 .card.mine { border-left: 3px solid var(--ok); }
+.card.approvals { border-left: 3px solid var(--accent); margin-bottom: 10px; }
+.card.approvals .rlist-items { margin: 6px 0; }
 .big-check { color: var(--ok); font-weight: 800; margin-right: 6px; }
 /* 처음 할 일 */
 .card.todo { text-align: left; }

@@ -273,6 +273,32 @@ namespace GongmunHelper.Automation.Tests
         }
 
         [Fact]
+        public void 결재선으로_기안_문서_알아보기()
+        {
+            var head = new System.Collections.Generic.List<string> { "순번", "처리방법", "직위(직급)", "처리자", "처리상태", "처리일시", "의견" };
+            // 받은 공문: 첫 줄이 '접수' → 기안 문서 아님
+            var recv = new System.Collections.Generic.List<System.Collections.Generic.List<string>>
+            {
+                head,
+                new System.Collections.Generic.List<string> { "2", "업무담당자", "교감", "김하늘(demo****)", "진행", "", "" },
+                new System.Collections.Generic.List<string> { "1", "접수", "주무관", "이바다(demo****)", "완료", "2026-12-09 08:59", "" },
+            };
+            var m1 = GongmunHelper.Automation.Reading.DocCardReader.LineMethods(recv);
+            Assert.Equal(new[] { "업무담당자", "접수" }, m1);
+            Assert.False(GongmunHelper.Automation.Reading.DocCardReader.IsDrafted(m1, "기안", "접수"));
+            // 기안 문서: '기안' 줄이 있고 '접수' 줄이 없음
+            var draft = new System.Collections.Generic.List<System.Collections.Generic.List<string>>
+            {
+                head,
+                new System.Collections.Generic.List<string> { "2", "결재", "교감", "김하늘(demo****)", "진행", "", "" },
+                new System.Collections.Generic.List<string> { "1", "기안", "교사", "박구름(demo****)", "완료", "2026-12-09 09:10", "" },
+            };
+            Assert.True(GongmunHelper.Automation.Reading.DocCardReader.IsDrafted(GongmunHelper.Automation.Reading.DocCardReader.LineMethods(draft), "기안", "접수"));
+            // 머리글을 못 읽으면 모름 → 기안 문서로 보지 않는다 (평소처럼 추천)
+            Assert.False(GongmunHelper.Automation.Reading.DocCardReader.IsDrafted(GongmunHelper.Automation.Reading.DocCardReader.LineMethods(draft.GetRange(1, 2)), "기안", "접수"));
+        }
+
+        [Fact]
         public void 내려받은_첨부_파일_이름_맞추기()
         {
             const string want = "[서식 17] 현원 증감 현황 및 해당자 명단.xlsx";

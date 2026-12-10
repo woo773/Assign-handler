@@ -21,6 +21,8 @@ export interface Staff {
 export interface DocInfo {
   /** 접수대기(접수 전) 공문. 주무관만 받는다. 지정 뒤 에듀파인 [접수]는 사용자가 직접 누름 */
   receipt?: boolean;
+  /** 기안 문서 (결재선에 '기안' 줄, '접수' 줄 없음): 배부할 공문이 아니라 결재할 문서 → 추천 대신 [결재하기] */
+  draft?: boolean;
   title: string;
   origDept: string;
   senderInst: string;
@@ -49,7 +51,7 @@ export interface HistoryRecord {
  *  teacher 교사: 실무 담당. 배부하지 않고, 내 업무가 맞는지 확인
  *  clerk  주무관: 접수 공문을 처음 나누는 사람 (학교 행정실 또는 교육청 부서 서무)
  *  officer 장학사: 교육지원청 실무 담당. 교사처럼 배부하지 않고, 내 업무가 맞는지 확인하고 접수
- *  lead   팀장: 교감과 교사 사이. 결재하거나 본인이 접수(저장 후 편철·바로 편철). 배부하지 않음
+ *  lead   팀장: 교감과 교사 사이. 결재하거나 본인이 접수(편철 후 저장·바로 편철). 배부하지 않음
  */
 export type Role = 'vp' | 'head' | 'teacher' | 'clerk' | 'officer' | 'lead';
 
@@ -66,7 +68,7 @@ export interface Settings {
   autoBody: boolean;
   /** 새 버전을 자동으로 받아 쉬고 있을 때 설치 (끄면 알려 주기만) */
   autoUpdate: boolean;
-  /** 본인 접수할 때: save = 💾 PC저장을 마친(또는 건너뛴) 뒤 과제카드, direct = 바로 과제카드 */
+  /** 본인 접수할 때: save = 과제카드를 편철한 뒤 💾 PC저장, direct = 과제카드만 (저장 없이) */
   tkSave: 'save' | 'direct';
   /** 본인 접수 편철 뒤 공개 여부를 묻지 않고 그대로 [문서처리]·[확인]까지 */
   autoFinish: boolean;
@@ -155,6 +157,8 @@ export interface WebRow {
   kind?: string;
   /** 크롬 목록에서 줄 맨 앞 선택 체크박스가 체크되어 있는가 */
   checked?: boolean;
+  /** 배부할 공문이 아니라 결재할 문서 (결재대기의 내부결재 등). [열기]만 */
+  approval?: boolean;
 }
 
 /** 목록 상태: 읽는 중 / 읽음 / 크롬 에듀파인 창 없음 / 접수대기 화면이 아님 / 아직 안 읽음 */
@@ -229,6 +233,12 @@ export type HostMessage =
   | { type: 'savepc:result'; cardId: string; state: 'waiting' | 'done' | 'skipped' | 'failed'; message: string }
   /** 과제카드 창에서 목록을 새로 읽어 저장함 */
   | { type: 'tkcrd:cache'; at: string; cards: TaskCard[] }
+  /** 기안 문서 결재: F7을 누름 / 단계 / 결과 */
+  | { type: 'draft:hotkey'; cardId: string }
+  /** 공문 창이 앞에 있을 때 Enter → 패널의 [지정하기] */
+  | { type: 'assign:hotkey'; cardId: string }
+  | { type: 'draft:step'; cardId: string; step: StepInfo }
+  | { type: 'draft:result'; cardId: string; state: 'done' | 'failed'; message: string }
   | { type: 'error'; message: string };
 
 /** UI → 본체 */
@@ -258,6 +268,10 @@ export type UiMessage =
   | { type: 'list:open'; key: string }
   /** 본인 접수 전: 내가 업무관리자면 결재경로에서 업무담당자로 바꿈 */
   | { type: 'self:prepare'; cardId: string }
+  /** 기안 문서 [결재하기]: [문서처리] → 문서처리 창(처리구분 '결재') [확인]까지 */
+  | { type: 'draft:approve'; cardId: string }
+  /** [지정하기]를 지금 누를 수 있는가 (공문 창에서 Enter 단축키를 켜고 끔) */
+  | { type: 'assign:ready'; cardId: string; on: boolean }
   /** 패널에서 체크한 줄을 크롬 목록 선택 체크박스에도 맞춤 */
   | { type: 'list:check'; items: { key: string; on: boolean }[] }
   | { type: 'list:assign'; key: string; people: LinePerson[]; record: HistoryRecord }

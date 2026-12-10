@@ -202,6 +202,11 @@ namespace GongmunHelper.Automation.Config
         [JsonProperty("receiptCard")] public bool ReceiptCard { get; set; }
         /// <summary>문서종류(kind 열)가 이 값인 줄만 (빈칸이면 모두)</summary>
         [JsonProperty("onlyKind")] public string OnlyKind { get; set; }
+        /// <summary>
+        /// onlyKind가 아닌 줄(내부결재 등)도 버리지 않고 '결재할 문서'(WebRow.Approval)로 넘긴다 (2026-12-10 사용자 지시:
+        /// 배부·결재 탭에서 내부결재도 처리). 배부·일괄 배부에는 쓰지 않고 [열기]·차례로 처리만.
+        /// </summary>
+        [JsonProperty("otherKindsAsApproval")] public bool OtherKindsAsApproval { get; set; }
         /// <summary>열 키 → 머리글 글자 (머리글은 '제목 오름차순정렬'처럼 뒤에 말이 붙을 수 있어 앞부분으로 맞춘다)</summary>
         [JsonProperty("columns")] public Dictionary<string, string> Columns { get; set; } = new Dictionary<string, string>();
         /// <summary>목록을 새로 불러오는 [조회] 버튼의 UIA AutomationId (없으면 새로 고치지 않음)</summary>

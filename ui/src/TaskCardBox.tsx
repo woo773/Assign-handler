@@ -6,8 +6,8 @@ import type { StepInfo, TaskCard, TaskCardRecord } from './types.ts';
 export type TaskCardState =
   /** 본인 접수: 내가 업무관리자로 들어와 있으면 결재경로에서 업무담당자로 바꾸는 중 (확인부터) */
   | { status: 'role'; cardId: string; label?: string; mode?: 'save' | 'direct' }
-  /** 본인 접수 '저장 후 편철': 과제카드 창을 띄우기 전에 💾 PC저장을 기다리는 중 */
-  | { status: 'saving'; cardId: string; message?: string }
+  /** 본인 접수 '편철 후 저장': 과제카드(name)를 편철한 뒤 💾 PC저장을 기다리는 중 */
+  | { status: 'saving'; cardId: string; name: string; message?: string }
   | { status: 'reading'; cardId: string }
   /** cached = 저장해 둔 목록으로 추천 (과제카드 창은 누를 때 연다) */
   /** titles = 일괄과제결재: 함께 편철할 공문 제목들 (있으면 여러 제목을 합쳐 추천) */
@@ -36,7 +36,7 @@ export function TaskCardBox(props: {
   onFinishProcess: () => void;
   /** wordsEach = 공문마다 편철 기록에 남길 제목 낱말 (보통 한 건, 일괄과제결재면 여러 건) */
   onApply: (card: TaskCard, wordsEach: string[][], dept: string) => void;
-  /** 저장 후 편철: [이번엔 저장 없음] */
+  /** 편철 후 저장: [이번엔 저장 없음] */
   onSaveSkip: () => void;
   /** 저장해 둔 목록 대신 과제카드 창을 열어 목록을 새로 읽기 */
   onRefreshList: () => void;
@@ -52,8 +52,9 @@ export function TaskCardBox(props: {
       </div>
       {tk.status === 'saving' && (
         <div class="finish">
+          {tk.name && <p class="ok">✓ 「{splitName(tk.name).card}」에 편철했어요.</p>}
           <p class="muted" role="status">💾 {tk.message || 'PC저장 창을 여는 중이에요…'}</p>
-          <p class="muted small">저장을 마치고 저장 창이 모두 닫히면 과제카드 창을 띄워요.</p>
+          <p class="muted small">저장을 마치고 저장 창이 모두 닫히면 공개 여부를 보여 드려요.</p>
           <div class="actions"><button class="secondary" onClick={props.onSaveSkip}>이번엔 저장 없음</button></div>
         </div>
       )}

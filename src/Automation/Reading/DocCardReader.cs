@@ -19,6 +19,8 @@ namespace GongmunHelper.Automation.Reading
         public List<string> Attachments = new List<string>();
         /// <summary>현재 결재선 표의 줄별 글자</summary>
         public List<string> ApprLineRows = new List<string>();
+        /// <summary>현재 결재선 표의 줄별 처리방법 (기안·검토·결재·접수·업무관리자 등). 머리글을 못 읽으면 빈 목록</summary>
+        public List<string> LineMethods = new List<string>();
         /// <summary>읽지 못한 항목의 키 (selectors.json의 elements 키)</summary>
         public List<string> Missing = new List<string>();
         public long ElapsedMs;
@@ -81,6 +83,7 @@ namespace GongmunHelper.Automation.Reading
             else info.Attachments = AttachmentNames(box);
 
             info.ApprLineRows = ApprLineRows(page);
+            info.LineMethods = LineMethods(ApprLineCells(page));
             info.ElapsedMs = sw.ElapsedMilliseconds;
             return info;
         }
@@ -185,6 +188,29 @@ namespace GongmunHelper.Automation.Reading
             }
             return cells;
         }
+
+        /// <summary>결재선 표의 줄마다 처리방법 칸 글자 (머리글 '처리방법'을 못 찾으면 빈 목록)</summary>
+        public static List<string> LineMethods(IList<List<string>> rows)
+        {
+            var list = new List<string>();
+            if (rows == null) return list;
+            for (int r = 0; r < rows.Count; r++)
+            {
+                int method = rows[r].FindIndex(x => x == "처리방법");
+                if (method < 0) continue;
+                foreach (var c in rows.Skip(r + 1))
+                    if (c.Count > method && !string.IsNullOrWhiteSpace(c[method])) list.Add(c[method].Trim());
+                break;
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// 기안 문서(우리 기관에서 기안해 결재를 받는 문서)인가: 결재선에 '기안' 줄이 있고 '접수' 줄이 없다.
+        /// 받은 공문(수신)은 첫 줄이 '접수'다. 결재선을 못 읽었으면 false (평소처럼 추천).
+        /// </summary>
+        public static bool IsDrafted(IList<string> methods, string draftWord, string receiptWord) =>
+            methods != null && methods.Count > 0 && methods.Contains(draftWord) && !methods.Contains(receiptWord);
 
         /// <summary>
         /// 결재선 표에서 지금 처리할 차례인 줄(처리상태 '진행')의 처리방법과 처리자. 머리글을 못 찾거나

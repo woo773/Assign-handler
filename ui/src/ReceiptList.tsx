@@ -83,8 +83,12 @@ export function ReceiptList(props: {
   /** 교사: 지정 없이 목록과 [열기]만 */
   simple?: boolean;
 }) {
-  const { rows, state, staff, page } = props;
+  const { state, staff, page } = props;
   const simple = !!props.simple;
+  /** 배부할 공문 (결재대기의 내부결재 등 '결재할 문서'는 빼고) */
+  const rows = useMemo(() => props.rows.filter((r) => !r.approval), [props.rows]);
+  /** 결재할 문서 (내부결재): 배부하지 않고 [열어서 결재]만 — 열면 [결재하기]·F7 */
+  const approvals = useMemo(() => props.rows.filter((r) => r.approval), [props.rows]);
   const T = PAGE_TEXT[page];
   /** 줄마다 사용자가 바꾼 담당자 (staffKey, '' = 고르지 않음) */
   const [picks, setPicks] = useState<Record<string, string>>({});
@@ -93,6 +97,27 @@ export function ReceiptList(props: {
   /** 일괄 배부로 고른 줄: 크롬 목록 선택 체크박스와 연동 (onCheck가 없으면 패널 안에서만, 브라우저 미리보기) */
   const [localChecked, setLocalChecked] = useState<Set<string>>(new Set());
   const checked = props.onCheck ? new Set(rows.filter((r) => r.checked).map((r) => r.key)) : localChecked;
+  const approvalBox = approvals.length > 0 && (
+    <div class="card approvals">
+      <div class="label">결재할 문서 {approvals.length}건 <span class="muted small">(내부결재)</span></div>
+      <ul class="plain rlist-items">
+        {approvals.map((row) => (
+          <li key={row.key} class="ritem">
+            <div class="ritem-top"><p class="doc-title" title={row.title}>{row.title}</p></div>
+            <p class="doc-meta">
+              {row.kind && <span>{row.kind}</span>}
+              {row.drafter && <span>{row.drafter}</span>}
+              {row.dept && <span>{row.dept}</span>}
+            </p>
+            <div class="row">
+              <button class="secondary sm" onClick={() => props.onOpen(row)} title="문서를 열어요. 내용을 확인한 뒤 [결재하기]나 F7을 누르면 문서처리까지 해요">열어서 결재</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <p class="muted small">문서를 열면 패널의 [결재하기]나 <kbd>F7</kbd>로 [문서처리] → [확인]까지 눌러요.</p>
+    </div>
+  );
   const setChecks = (items: { key: string; on: boolean }[]) => {
     if (props.onCheck) { props.onCheck(items); return; }
     const n = new Set(localChecked);
@@ -120,7 +145,7 @@ export function ReceiptList(props: {
   const checkable = rows.filter((r) => !selfDone.has(r.key)).map((r) => r.key);
   const allOn = checkable.length > 0 && checkable.every((k) => checked.has(k));
 
-  if (state === 'noBrowser' || state === 'notOnPage' || (state === 'none' && rows.length === 0)) {
+  if (state === 'noBrowser' || state === 'notOnPage' || (state === 'none' && props.rows.length === 0)) {
     return (
       <section class="empty">
         <div class="empty-mark" aria-hidden="true">📥</div>
@@ -150,13 +175,14 @@ export function ReceiptList(props: {
       {staff.length === 0 && (
         <div class="banner warn">담당자 명단이 비어 있어요. <button class="link" onClick={props.goStaff}>담당자 등록하기</button></div>
       )}
-      {props.onSeq && rows.length > 0 && (
+      {props.onSeq && props.rows.length > 0 && (
         <div class="seq-start">
           <button class="primary" disabled={!!props.seqBusy || state === 'reading'} onClick={props.onSeq}>하나씩 차례로 열면서 처리하기</button>
           <p class="muted small">맨 위 공문부터 하나씩 열어요. {simple ? '처리를 마치거나' : '접수·편철·배부를 마치거나'} 공문 창을 닫으면 다음 공문이 저절로 열려요.</p>
         </div>
       )}
-      {rows.length === 0 && <p class="muted center">{simple ? '결재대기 공문이 없어요.' : '배부할 공문이 없어요.'}</p>}
+      {approvalBox}
+      {rows.length === 0 && <p class="muted center">{simple ? (approvals.length ? '받은 공문은 없어요.' : '결재대기 공문이 없어요.') : '배부할 공문이 없어요.'}</p>}
       <ul class="plain rlist-items">
         {sugs.map(({ row, info, s }) => simple ? (
           <li key={row.key} class="ritem">

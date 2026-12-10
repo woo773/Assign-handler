@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { assigns, checksMine, classifyRoute, fileRole, isAdminStaff, officeRole, poolFor, SELF, senderKind, suggestSelf } from './roles.ts';
+import { assigns, checksMine, classifyRoute, fileRole, homeTabLabel, isAdminStaff, officeRole, poolFor, SELF, senderKind, suggestSelf } from './roles.ts';
 import { staffKey } from './recommend.ts';
 import type { DutyDict, Staff } from './types.ts';
 
@@ -75,4 +75,13 @@ test('행정실 사람', () => {
   assert.ok(isAdminStaff(S('가', { position: '주무관', dept: '행정실' })));
   assert.ok(isAdminStaff(S('나', { position: '행정실장' })));
   assert.ok(!isAdminStaff(S('다', { position: '교사', dept: '교무부' })));
+});
+
+test('첫 탭 이름: 교감·부장·팀장 배부·결재, 교사·장학사 접수·결재, 주무관 배부', () => {
+  assert.equal(homeTabLabel('vp'), '배부·결재');
+  assert.equal(homeTabLabel('head'), '배부·결재');
+  assert.equal(homeTabLabel('lead'), '배부·결재');
+  assert.equal(homeTabLabel('teacher'), '접수·결재');
+  assert.equal(homeTabLabel('officer'), '접수·결재');
+  assert.equal(homeTabLabel('clerk'), '배부');
 });

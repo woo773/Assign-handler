@@ -6,7 +6,7 @@ import type {
   AssignDone, AssignStopped, BodyState, DeptDict, DocInfo, DutyDict, HistoryRecord, ImportedStaff, ListPage, ListState, OrgKind, HostMessage, LinePerson, Role, Settings, Staff, StepInfo, TaskCardCache, UpdateState, WebRow,
 } from './types.ts';
 
-/** 본인 접수할 때: save = 💾 PC저장 뒤 과제카드, direct = 바로 과제카드 */
+/** 본인 접수할 때: save = 과제카드 편철 뒤 💾 PC저장, direct = 과제카드만 */
 type SelfMode = 'save' | 'direct';
 
 type UpdateInfo = { state: UpdateState; current: string; latest?: string | null; message?: string | null };
@@ -19,7 +19,7 @@ import type { ViewerGroup } from './viewers.ts';
 /** 공람지정 창의 공람그룹 목록 상태 */
 type VGroups = { state: 'reading' | 'ok' | 'failed' | 'none'; groups: ViewerGroup[] };
 import { analyzeTables, likelyListAttachments, type AttachHit, type AttachmentCandidate } from './attachments.ts';
-import { assigns, checksMine, fileRole, findMe, isAdminStaff, isVp, officeRole, ROLE_AS, ROLE_DESC, ROLE_LABEL, ROLES, SELF } from './roles.ts';
+import { assigns, checksMine, fileRole, findMe, homeTabLabel, isAdminStaff, isVp, officeRole, ROLE_AS, ROLE_DESC, ROLE_LABEL, ROLES, SELF } from './roles.ts';
 import { RegisterImport } from './RegisterImport.tsx';
 import { TaskCardBar, TaskCardBox, type FinishState, type TaskCardState } from './TaskCardBox.tsx';
 import { batchTitles, cardFromShown, titleWords } from './taskcard.ts';
@@ -197,11 +197,14 @@ export function App() {
   };
   const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
   settingsRef.current = settings;
+  /** 편철 후 저장: 과제카드를 편철하면 이 공문 창에서 💾 PC저장을 연다 */
+  const saveAfter = useRef<string | null>(null);
   /**
-   * 본인 접수 → 과제카드. 설정이 '저장 후 편철'이고 결재대기 공문이면 먼저 💾 PC저장을 열어 저장을 마칠(또는 건너뛸) 때까지 기다린다.
+   * 본인 접수 → 과제카드. '편철 후 저장'이면 과제카드를 편철한 뒤 💾 PC저장을 열어 저장을 마칠(또는 건너뛸) 때까지 기다린다.
    */
   const startSelf = (cardId: string, receipt: boolean, mode?: SelfMode) => {
     const st = settingsRef.current;
+    saveAfter.current = null;
     // 결재대기 공문: 먼저 결재경로에서 내가 업무관리자면 업무담당자로 바꾼다 (본체가 self:prepared로 알려 주면 이어 감)
     if (!receipt && st.role !== 'clerk') {
       setTk({ status: 'role', cardId, mode });
@@ -210,15 +213,36 @@ export function App() {
     }
     afterRole(cardId, receipt, mode);
   };
-  /** 본인 접수: (업무담당자가 된 뒤) 💾 PC저장 또는 바로 과제카드 */
+  /**
+   * 본인 접수: (업무담당자가 된 뒤) 과제카드 추천. '편철 후 저장'이면 편철을 마친 뒤 💾 PC저장.
+   * 업무담당자는 과제카드가 없으면 에듀파인이 PC저장 전에 과제카드선택 창을 먼저 띄운다 → 저장부터 하면 과제카드를 두 번 고르게 된다 (2026-12-09 요청).
+   */
   const afterRole = (cardId: string, receipt: boolean, mode?: SelfMode) => {
     const st = settingsRef.current;
-    if ((mode ?? st.tkSave) === 'save' && !receipt && fileRole(st.role)) {
-      setTk({ status: 'saving', cardId });
+    saveAfter.current = (mode ?? st.tkSave) === 'save' && !receipt && fileRole(st.role) ? cardId : null;
+    showTaskCards(cardId, false);
+  };
+  /** 과제카드를 편철했다 → '편철 후 저장'이면 💾 PC저장, 아니면 마무리(공개 여부 → 문서처리) */
+  const afterFiled = (cardId: string, name: string) => {
+    if (saveAfter.current === cardId) {
+      saveAfter.current = null;
+      setTk({ status: 'saving', cardId, name });
       send({ type: 'doc:savepc', cardId });
-    } else {
-      showTaskCards(cardId, false);
+      return;
     }
+    readFinish(cardId);
+  };
+  /** 기안 문서 결재 (공문 창마다) */
+  const [draftRun, setDraftRun] = useState<DraftRun | null>(null);
+  const draftRunRef = useRef<DraftRun | null>(null);
+  draftRunRef.current = draftRun;
+  const phaseRef = useRef<Phase>(phase);
+  phaseRef.current = phase;
+  const approveDraft = (cardId: string) => {
+    const r = draftRunRef.current;
+    if (r && r.cardId === cardId && (r.status === 'running' || r.status === 'done')) return;
+    setDraftRun({ cardId, status: 'running', steps: [] });
+    send({ type: 'draft:approve', cardId });
   };
   const afterRoleRef = useRef(afterRole);
   afterRoleRef.current = afterRole;
@@ -290,7 +314,7 @@ export function App() {
           setPhase({ kind: 'ready', cardId: m.cardId, info: m.info }); setView((v) => (v === 'setup' ? v : 'home'));
           // 목록에서 [본인 접수]로 연 공문이면 바로 과제카드 창을 열어 추천 (2분 안, 제목이 같을 때만)
           const so = selfOpen.current;
-          if (so && Date.now() - so.at < 120000 && sameTitle(so.title, m.info.title) && !m.info.receipt) {
+          if (so && Date.now() - so.at < 120000 && sameTitle(so.title, m.info.title) && !m.info.receipt && !m.info.draft) {
             selfOpen.current = null;
             startSelf(m.cardId, !!m.info.receipt);
           }
@@ -337,7 +361,7 @@ export function App() {
           if (!card) break;
           send({ type: 'tkcrd:learn', record: { words: titleWords(last.title), dept: last.origDept, cardId: card.id, name: card.name, at: '' } });
           setTk({ status: 'done', cardId: m.cardId, name: card.name, manual: true, draft: !!m.draft });
-          if (!m.draft) readFinish(m.cardId);   // 기안은 과제카드만 넣고 끝 (문서처리 없음)
+          if (!m.draft) afterFiled(m.cardId, card.name);   // 기안은 과제카드만 넣고 끝 (문서처리 없음)
           break;
         }
         case 'tkcrd:step':
@@ -352,7 +376,7 @@ export function App() {
         case 'tkcrd:done':
           setTk({ status: 'done', cardId: m.cardId, name: m.name, draft: !!m.draft, batch: !!m.batch });
           // 기안은 과제카드만 넣고 끝 (문서처리 없음). 일괄과제결재의 [결재]도 사람이 누른다
-          if (!m.draft && !m.batch) readFinish(m.cardId);
+          if (!m.draft && !m.batch) afterFiled(m.cardId, m.name);
           break;
         case 'finish:info': {
           // 설정 '접수한 공개·비공개 설정으로 바로 접수': 공개 여부를 읽었고 [문서처리]를 누를 수 있으면 묻지 않고 바로
@@ -365,14 +389,38 @@ export function App() {
           break;
         }
         case 'savepc:result':
-          // 저장 후 편철: 저장 창이 닫혔거나(또는 건너뜀·실패) → 과제카드 창을 띄운다
+          // 편철 후 저장: 저장 창이 닫혔거나(또는 건너뜀·실패) → 마무리 (공개 여부 → 문서처리). 과제카드는 이미 편철함
           {
             const t = tkRef.current;
             if (!t || t.status !== 'saving' || t.cardId !== m.cardId) break;
             if (m.state === 'waiting') { setTk({ ...t, message: m.message }); break; }
             if (m.state === 'failed') setError(m.message);
-            showTaskCards(m.cardId, false);
+            setTk({ status: 'done', cardId: m.cardId, name: t.name });
+            readFinish(m.cardId);
           }
+          break;
+        case 'draft:hotkey': {
+          // F7: 지금 보고 있는 기안 문서일 때만 [결재하기]와 같이
+          const p = phaseRef.current;
+          if (p.kind === 'ready' && p.cardId === m.cardId && p.info.draft) { setView('home'); approveDraft(m.cardId); }
+          break;
+        }
+        case 'assign:hotkey':
+          // 공문 창에서 Enter → 보고 있는 추천 화면의 [지정하기]와 같이 (그 화면이 처리)
+          window.dispatchEvent(new CustomEvent(ASSIGN_EVENT, { detail: m.cardId }));
+          break;
+        case 'draft:step':
+          setDraftRun((r) => {
+            if (!r || r.cardId !== m.cardId || r.status !== 'running') return r;
+            const steps = r.steps.filter((s) => s.index !== m.step.index);
+            steps.push(m.step);
+            steps.sort((a, b) => a.index - b.index);
+            return { ...r, steps };
+          });
+          break;
+        case 'draft:result':
+          setDraftRun((r) => (r && r.cardId === m.cardId ? { ...r, status: m.state, message: m.message } : r));
+          if (m.state === 'done' && seqOn.current && seqCard.current === m.cardId) seqNextRef.current();
           break;
         case 'tkcrd:cache': tkCacheRef.current = { at: m.at, cards: m.cards }; break;
         case 'cert:state': setCert({ saved: m.saved, paused: m.paused, available: m.available }); break;
@@ -451,7 +499,7 @@ export function App() {
         </div>
         <nav class="tabs" role="tablist">
           <button role="tab" aria-selected={view === 'home'} onClick={() => setView(settings.role ? 'home' : 'setup')}>
-            {checksMine(settings.role) ? '공문' : '배부'}
+            {homeTabLabel(settings.role)}
           </button>
           <button role="tab" aria-selected={view === 'staff'} onClick={() => setView('staff')}>담당자</button>
           <button role="tab" aria-selected={view === 'settings'} onClick={() => setView('settings')}>설정</button>
@@ -527,6 +575,7 @@ export function App() {
           <Home
             phase={phase} staff={staff} history={history} settings={settings} dict={dict} duty={duty} body={body}
             attach={attach} vgroups={vgroups}
+            draftRun={draftRun} onDraftApprove={approveDraft}
             goSettings={() => setView('settings')}
             onSelf={(record, mode) => {
               // 본인 접수·직접 처리 → 바로 과제카드 창을 열어 추천 (접수 전 공문은 돋보기가 없어 빼기)
@@ -606,7 +655,7 @@ export function App() {
 
 /** 과제카드를 고를 수 있는 열린 공문 창 (접수 전 공문·목록 흐름의 '공문 여는 중'은 빼고) */
 function activeCard(phase: Phase): string | null {
-  if (phase.kind === 'ready') return phase.info.receipt ? null : phase.cardId;
+  if (phase.kind === 'ready') return phase.info.receipt || phase.info.draft ? null : phase.cardId;
   if ((phase.kind === 'done' || phase.kind === 'stopped') && phase.cardId && phase.cardId !== 'list') return phase.cardId;
   return null;
 }
@@ -616,6 +665,8 @@ function activeCard(phase: Phase): string | null {
 function Home(props: {
   phase: Phase; staff: Staff[]; history: HistoryRecord[]; settings: Settings; dict: DeptDict | null; duty: DutyDict | null; body: Body | null;
   attach: AttachState | null; vgroups: VGroups;
+  draftRun: DraftRun | null;
+  onDraftApprove: (cardId: string) => void;
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
   onAttachPick: (cardId: string, names: string[]) => void;
@@ -665,10 +716,71 @@ function Home(props: {
     return <Idle {...props} />;
   }
   if (phase.kind === 'reading') return <Skeleton />;
+  if (phase.kind === 'ready' && phase.info.draft) {
+    return <DraftApprove cardId={phase.cardId} info={phase.info} run={props.draftRun} onApprove={() => props.onDraftApprove(phase.cardId)} />;
+  }
   if (phase.kind === 'ready') return <Recommend {...props} cardId={phase.cardId} info={phase.info} />;
   if (phase.kind === 'running') return <Running steps={phase.steps} />;
   if (phase.kind === 'done') return <>{<Done result={phase.result} summary={phase.summary} viewers={phase.viewers} receipt={phase.receipt} />}{back}</>;
   return <>{<Stopped stop={phase.stop} canRetry={!!phase.info} onRetry={props.onRetry} staff={props.staff} fixId={props.fixId} />}{back}</>;
+}
+
+/** 본체가 받은 Enter 단축키를 추천 화면에 넘기는 창 이벤트 */
+const ASSIGN_EVENT = 'gh-assign-hotkey';
+
+/** 기안 문서 결재 진행 (공문 창마다) */
+type DraftRun = { cardId: string; status: 'running' | 'done' | 'failed'; steps: StepInfo[]; message?: string };
+
+/**
+ * 기안 문서(우리 기관에서 기안해 결재를 받는 문서): 담당자를 추천하지 않고 [결재하기]만 (2026-12-10 사용자 지시).
+ * 누르면(또는 F7) [문서처리] → 문서처리 창(처리구분 '결재') [확인] → 결재 확인까지. [결재올림]은 누르지 않는다.
+ */
+function DraftApprove(props: { cardId: string; info: DocInfo; run: DraftRun | null; onApprove: () => void }) {
+  const { info } = props;
+  const run = props.run && props.run.cardId === props.cardId ? props.run : null;
+  const busy = run?.status === 'running';
+  // 패널에 포커스가 있을 때의 F7 (공문 창이 앞에 있을 때는 본체 단축키가 받는다)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'F7') return;
+      e.preventDefault();
+      if (!busy && run?.status !== 'done') props.onApprove();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+  return (
+    <section class="rec">
+      <p class="doc-title" title="문서 제목">{info.title || '(제목을 읽지 못했어요)'}</p>
+      <p class="doc-meta"><span>기안 문서</span>{info.attachments.length > 0 && <span>첨부 {info.attachments.length}개</span>}</p>
+      <div class="card main">
+        <div class="label">결재할 기안 문서예요</div>
+        <p class="small">배부할 공문이 아니라서 담당자를 추천하지 않아요. 내용을 확인한 뒤 결재해 주세요.</p>
+        {busy && (
+          <ol class="steps">
+            {run!.steps.map((s) => (
+              <li key={s.index} class={`st-${s.state}`}>
+                <span class="mk" aria-hidden="true">{s.state === 'running' ? '' : s.state === 'stopped' ? '✕' : s.state === 'skipped' ? '–' : '✓'}</span>
+                {s.label}
+              </li>
+            ))}
+            {run!.steps.length === 0 && <li class="st-running"><span class="mk" />준비하는 중</li>}
+          </ol>
+        )}
+        {run?.status === 'done' && <p class="ok" role="status">✓ {run.message}</p>}
+        {run?.status === 'failed' && <p class="warn" role="alert">{run.message}</p>}
+        <div class="row">
+          <button class="primary" disabled={busy || run?.status === 'done'} onClick={props.onApprove}>
+            {busy ? '결재하는 중…' : <>결재하기 <kbd>F7</kbd></>}
+          </button>
+        </div>
+        <p class="muted small">
+          누르면(또는 문서 창에서 F7) [문서처리] → 문서처리 창의 [확인] → 결재 확인까지 눌러요.
+          처리구분이 '결재'가 아니거나 의견을 적었으면 멈춰요. [결재올림]은 누르지 않아요.
+        </p>
+      </div>
+    </section>
+  );
 }
 
 function Idle(props: { staff: Staff[]; history: HistoryRecord[]; settings: Settings; goStaff: () => void; goSettings: () => void }) {
@@ -735,7 +847,7 @@ function Recommend(props: {
   goSettings: () => void;
 }) {
   const { info, staff, history, settings, duty } = props;
-  /** 교감·부장 결재대기 공문: 본인 접수 대신 '저장 후 편철'·'바로 편철' 버튼 */
+  /** 교감·부장 결재대기 공문: 본인 접수 대신 '편철 후 저장'·'바로 편철' 버튼 */
   const canFile = fileRole(settings.role) && !info.receipt;
 
   const attach = props.attach && props.attach.cardId === props.cardId ? props.attach : null;
@@ -825,22 +937,34 @@ function Recommend(props: {
     props.onSelf(record(key, key === SELF ? !suggestSelf : defaultKey !== key), mode);
     setSelfDone(label);
   };
-  /** 저장 후 편철 · 바로 편철 (본인 접수로 기억하고 과제카드로) */
+  /** 편철 후 저장 · 바로 편철 (본인 접수로 기억하고 과제카드로) */
   const fileButtons = (key: string, primary: boolean) => (
     <>
       <button class={primary ? 'primary' : 'secondary'} disabled={!!selfDone} onClick={() => keepSelf(key, '본인 접수로', 'save')}
-        title="💾 PC저장 창을 열고, 저장을 마치면 과제카드를 추천해요">저장 후 편철</button>
+        title="과제카드를 추천해요. 고른 카드로 편철하면 💾 PC저장 창을 열어요">편철 후 저장</button>
       <button class="secondary" disabled={!!selfDone} onClick={() => keepSelf(key, '본인 접수로', 'direct')}
         title="바로 과제카드를 추천해요">바로 편철</button>
     </>
   );
 
+  // 공문 창이 앞에 있을 때도 Enter로 지정하도록: 지금 [지정하기]를 누를 수 있는지 본체에 알린다 (본체가 Enter 단축키를 켜고 끔)
+  useEffect(() => {
+    send({ type: 'assign:ready', cardId: props.cardId, on: canAssign });
+  }, [props.cardId, canAssign]);
+  useEffect(() => () => send({ type: 'assign:ready', cardId: props.cardId, on: false }), [props.cardId]);
+  useEffect(() => {
+    const onHotkey = (e: Event) => { if ((e as CustomEvent).detail === props.cardId && canAssign) assign(); };
+    window.addEventListener(ASSIGN_EVENT, onHotkey);
+    return () => window.removeEventListener(ASSIGN_EVENT, onHotkey);
+  });
+
   // 키보드: Enter 지정, 1~3 후보 선택
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
+      // '직접 고르기'(SELECT)에서 사람을 고른 뒤 바로 Enter를 눌러도 지정되게 (닫힌 선택칸에서 Enter는 하는 일이 없다)
+      if (e.key === 'Enter' && canAssign && tag !== 'INPUT' && tag !== 'TEXTAREA') { e.preventDefault(); assign(); return; }
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-      if (e.key === 'Enter' && canAssign) { e.preventDefault(); assign(); }
       const n = Number(e.key);
       if (!checksMine(role) && n >= 1 && n <= choices.length) setHandlerId(choices[n - 1].key);
     };
@@ -902,7 +1026,7 @@ function Recommend(props: {
       ) : checksMine(role) ? (
         <TeacherCheck rec={rec} me={me} meKey={meKey} goSettings={props.goSettings}
           done={!!selfDone} onReceive={() => keepSelf(meKey, '내 업무로')}
-          // 팀장: 결재대기 공문은 '저장 후 편철'·'바로 편철'로 본인 접수 (결재는 사용자가 직접)
+          // 팀장: 결재대기 공문은 '편철 후 저장'·'바로 편철'로 본인 접수 (결재는 사용자가 직접)
           file={canFile ? (primary) => fileButtons(meKey, primary) : undefined}>
           {viewerBox}
         </TeacherCheck>
@@ -1021,7 +1145,7 @@ function TeacherCheck(props: {
   rec: ReturnType<typeof recommend>; me: Staff | null; meKey: string; goSettings: () => void;
   /** 배부하지 않고 내 업무로 접수 (기록만 남김. 에듀파인 [접수]는 사용자가 직접 누름) */
   done: boolean; onReceive: () => void; children: ComponentChildren;
-  /** 팀장: [내 업무로 접수] 대신 '저장 후 편철'·'바로 편철' 버튼 (primary = 내 업무가 유력) */
+  /** 팀장: [내 업무로 접수] 대신 '편철 후 저장'·'바로 편철' 버튼 (primary = 내 업무가 유력) */
   file?: (primary: boolean) => ComponentChildren;
 }) {
   const { rec, me, meKey } = props;
@@ -1408,11 +1532,11 @@ function SettingsView(props: {
       {s.role !== 'clerk' && (
         <fieldset class="kind">
           <legend>본인 접수할 때</legend>
-          <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave !== 'direct'} onChange={() => setS({ ...s, tkSave: 'save' })} /> 저장 후 편철</label>
+          <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave !== 'direct'} onChange={() => setS({ ...s, tkSave: 'save' })} /> 편철 후 저장</label>
           <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave === 'direct'} onChange={() => setS({ ...s, tkSave: 'direct' })} /> 바로 편철</label>
           <small class="muted">{s.tkSave === 'direct'
             ? '공문이 열리면 바로 과제카드를 추천해요. 과제카드를 누르면 바로 편철해요.'
-            : '공문이 열리면 먼저 💾 PC저장 창을 열어 드려요. 저장을 마치면(또는 [이번엔 저장 없음]) 과제카드를 추천해요.'}</small>
+            : '과제카드를 추천해요. 고른 카드로 편철하면 💾 PC저장 창을 열어 드려요. 저장을 마치면(또는 [이번엔 저장 없음]) 공개 여부를 보여 드려요.'}</small>
         </fieldset>
       )}
       {s.role !== 'clerk' && (

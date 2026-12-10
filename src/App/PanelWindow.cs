@@ -113,12 +113,61 @@ namespace GongmunHelper.App
             }
         }
 
+        // ── 단축키 F7: 기안 문서 결재 (2026-12-10 사용자 지시) ──
+        // 기안 문서 창이 바로 앞에 있을 때만 등록한다 (HostController가 켜고 끔)
+        private const int ApproveHotkeyId = 0x6749;
+        private bool _approveOn, _approveWarned;
+
+        /// <summary>F7을 눌렀다 (UI 스레드)</summary>
+        public event Action ApproveHotkeyPressed;
+
+        public void SetApproveHotkey(bool on)
+        {
+            if (on == _approveOn || Handle == IntPtr.Zero) return;
+            if (on)
+            {
+                if (NativeUi.RegisterHotKey(Handle, ApproveHotkeyId, NativeUi.MOD_NOREPEAT, NativeUi.VK_F7)) _approveOn = true;
+                else if (!_approveWarned) { _approveWarned = true; Log.Warn("panel.approve_hotkey_taken"); }
+            }
+            else
+            {
+                NativeUi.UnregisterHotKey(Handle, ApproveHotkeyId);
+                _approveOn = false;
+            }
+        }
+
+        // ── 단축키 Enter: 패널의 [지정하기] (2026-12-10 사용자 지시) ──
+        // 패널은 포커스를 빼앗지 않아 공문 창이 앞에 있으면 Enter가 패널로 오지 않는다 → 그 공문 창이 바로 앞에 있고
+        // [지정하기]를 누를 수 있을 때만 등록한다 (HostController가 켜고 끔). 입력칸에 커서가 있으면 지정하지 않는다.
+        private const int AssignHotkeyId = 0x674A;
+        private bool _assignOn;
+
+        /// <summary>Enter를 눌렀다 (UI 스레드)</summary>
+        public event Action AssignHotkeyPressed;
+
+        public void SetAssignHotkey(bool on)
+        {
+            if (on == _assignOn || Handle == IntPtr.Zero) return;
+            if (on) _assignOn = NativeUi.RegisterHotKey(Handle, AssignHotkeyId, NativeUi.MOD_NOREPEAT, NativeUi.VK_RETURN);
+            else { NativeUi.UnregisterHotKey(Handle, AssignHotkeyId); _assignOn = false; }
+        }
+
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             if (msg == NativeUi.WM_HOTKEY && wParam.ToInt32() == HotkeyId)
             {
                 handled = true;
                 HotkeyPressed?.Invoke();
+            }
+            else if (msg == NativeUi.WM_HOTKEY && wParam.ToInt32() == ApproveHotkeyId)
+            {
+                handled = true;
+                ApproveHotkeyPressed?.Invoke();
+            }
+            else if (msg == NativeUi.WM_HOTKEY && wParam.ToInt32() == AssignHotkeyId)
+            {
+                handled = true;
+                AssignHotkeyPressed?.Invoke();
             }
             return IntPtr.Zero;
         }

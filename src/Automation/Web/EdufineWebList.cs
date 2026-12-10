@@ -21,6 +21,8 @@ namespace GongmunHelper.Automation.Web
         public string Kind;
         /// <summary>줄 맨 앞 선택 체크박스가 체크되어 있는가 (체크박스를 못 찾으면 false)</summary>
         public bool Checked;
+        /// <summary>배부할 공문이 아니라 결재할 문서 (결재대기의 내부결재 등, onlyKind가 아닌 줄)</summary>
+        public bool Approval;
         /// <summary>줄을 가리키는 열쇠 (문서번호 + 제목)</summary>
         public string Key => (DocNo ?? "") + "|" + (Title ?? "");
     }
@@ -311,7 +313,11 @@ namespace GongmunHelper.Automation.Web
                     Drafter = Cell("drafter"), Received = Cell("received"), Kind = Cell("kind"),
                 };
                 if (row.Title.Length == 0) continue;
-                if (!string.IsNullOrEmpty(page.OnlyKind) && row.Kind != page.OnlyKind) continue;
+                if (!string.IsNullOrEmpty(page.OnlyKind) && row.Kind != page.OnlyKind)
+                {
+                    if (!page.OtherKindsAsApproval || row.Kind.Length == 0) continue;
+                    row.Approval = true;
+                }
                 AutomationElement link = null;
                 try { link = cells[col["title"]].FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink)); }
                 catch { }
