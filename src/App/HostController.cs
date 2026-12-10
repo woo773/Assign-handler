@@ -527,7 +527,7 @@ namespace GongmunHelper.App
             if (_data.Settings.Role == "teacher" || _data.Settings.Role == "officer" || _data.Settings.Role == "lead") return;
             var row = _demo ? new WebRow { Title = "", DocNo = "" } : RowOf(m);
             if (row == null) { _panel.Post(new { type = "error", message = "목록이 바뀌었어요. 목록을 새로 읽어 주세요." }); return; }
-            if (row.Approval) { _panel.Post(new { type = "error", message = "결재할 문서라서 배부하지 않아요. [열기]로 열어 결재해 주세요." }); return; }
+            if (row.Approval) { _panel.Post(new { type = "error", message = "결재할 문서라서 배부하지 않아요. 제목을 눌러 열어 결재해 주세요." }); return; }
             var plan = BuildPlan(m);
             if (plan == null) return;
             var record = m["record"]?.ToObject<HistoryRecord>();

@@ -1,6 +1,6 @@
 // 크롬 공문 목록을 보고 제목·보낸 곳만으로 담당자를 추천한다 (주무관: [접수대기], 교감: [결재대기]).
 // [지정]을 누르면 본체가 그 공문을 열고 결재경로에서 담당자를 찾아 넣는다. [접수]·[결재올림]은 사용자가 직접 누른다.
-// 애매하면 [열기]로 공문을 열어 평소처럼(본문·첨부까지 보고) 배부한다.
+// 애매하면 제목을 눌러 공문을 열어 평소처럼(본문·첨부까지 보고) 배부한다.
 
 import { useMemo, useState } from 'preact/hooks';
 import { headOf, needsUserId, positionOf, staffKey, type Confidence } from './recommend.ts';
@@ -9,7 +9,7 @@ import { infoFromRow, lineOf, suggestLine, titleOf, type LineSuggestion } from '
 import type { DeptDict, DutyDict, HistoryRecord, LinePerson, ListPage, ListState, Settings, Staff, WebRow } from './types.ts';
 
 const PAGE_TEXT: Record<ListPage, { name: string; path: string; finish: string; selfTag: string; selfDone: string }> = {
-  receipt: { name: '접수대기', path: '[문서관리 › 접수함 › 접수대기]', finish: '[접수]는', selfTag: '게시·종결 같아요', selfDone: '본인 접수로 기억해 둘게요. [열기]로 공문을 열어 처리해 주세요.' },
+  receipt: { name: '접수대기', path: '[문서관리 › 접수함 › 접수대기]', finish: '[접수]는', selfTag: '게시·종결 같아요', selfDone: '본인 접수로 기억해 둘게요. 제목을 눌러 공문을 열어 처리해 주세요.' },
   sanctn: { name: '결재대기', path: '[문서관리 › 결재함 › 결재대기]', finish: '[결재올림]은', selfTag: '직접 처리 같아요', selfDone: '본인 접수로 기억해 둘게요. 공문을 열어 과제카드를 추천해요.' },
 };
 
@@ -80,14 +80,14 @@ export function ReceiptList(props: {
   onSeq?: () => void;
   /** 차례로 처리하는 중 (버튼 잠금) */
   seqBusy?: boolean;
-  /** 교사: 지정 없이 목록과 [열기]만 */
+  /** 교사: 지정 없이 목록만 (제목을 누르면 열림) */
   simple?: boolean;
 }) {
   const { state, staff, page } = props;
   const simple = !!props.simple;
   /** 배부할 공문 (결재대기의 내부결재 등 '결재할 문서'는 빼고) */
   const rows = useMemo(() => props.rows.filter((r) => !r.approval), [props.rows]);
-  /** 결재할 문서 (내부결재): 배부하지 않고 [열어서 결재]만 — 열면 [결재하기]·F7 */
+  /** 결재할 문서 (내부결재): 배부하지 않고 제목을 눌러 열기만 — 열면 [결재하기]·F7 */
   const approvals = useMemo(() => props.rows.filter((r) => r.approval), [props.rows]);
   const T = PAGE_TEXT[page];
   /** 줄마다 사용자가 바꾼 담당자 (staffKey, '' = 고르지 않음) */
@@ -104,24 +104,17 @@ export function ReceiptList(props: {
         {approvals.map((row) => (
           <li key={row.key} class="ritem">
             <div class="ritem-top">
-              {simple
-                ? <TitleLink row={row} onOpen={props.onOpen} hint="눌러서 문서를 열어요. 내용을 확인한 뒤 [결재하기]나 F7을 누르면 문서처리까지 해요" />
-                : <p class="doc-title" title={row.title}>{row.title}</p>}
+              <TitleLink row={row} onOpen={props.onOpen} hint="눌러서 문서를 열어요. 내용을 확인한 뒤 [결재하기]나 F7을 누르면 문서처리까지 해요" />
             </div>
             <p class="doc-meta">
               {row.kind && <span>{row.kind}</span>}
               {row.drafter && <span>{row.drafter}</span>}
               {row.dept && <span>{row.dept}</span>}
             </p>
-            {!simple && (
-              <div class="row">
-                <button class="secondary sm" onClick={() => props.onOpen(row)} title="문서를 열어요. 내용을 확인한 뒤 [결재하기]나 F7을 누르면 문서처리까지 해요">열어서 결재</button>
-              </div>
-            )}
           </li>
         ))}
       </ul>
-      <p class="muted small">문서를 열면 패널의 [결재하기]나 <kbd>F7</kbd>로 [문서처리] → [확인]까지 눌러요.</p>
+      <p class="muted small">제목을 눌러 문서를 열면 패널의 [결재하기]나 <kbd>F7</kbd>로 [문서처리] → [확인]까지 눌러요.</p>
     </div>
   );
   const setChecks = (items: { key: string; on: boolean }[]) => {
@@ -192,7 +185,7 @@ export function ReceiptList(props: {
       <ul class="plain rlist-items">
         {sugs.map(({ row, info, s }) => simple ? (
           <li key={row.key} class="ritem">
-            {/* 교사·장학사: [열기] 버튼 없이 제목을 누르면 열린다 (2026-12-10 사용자 요청) */}
+            {/* [열기] 버튼 없이 제목을 누르면 열린다 (2026-12-10 사용자 요청, 모든 역할) */}
             <div class="ritem-top"><TitleLink row={row} onOpen={props.onOpen} hint="눌러서 공문을 열어요" /></div>
             <p class="doc-meta">
               {row.dept && <span>{row.dept}</span>}
@@ -221,7 +214,7 @@ export function ReceiptList(props: {
               props.onSelf(row, { words: s.rec.words, dept: info.origDept, handlerId: SELF, corrected: !s.suggestSelf, at: new Date().toISOString() });
               setSelfDone(new Set(selfDone).add(row.key));
             }}
-            onOpen={() => props.onOpen(row)} />
+            onOpen={props.onOpen} />
         ))}
       </ul>
       {props.onBatch && !simple && (
@@ -244,7 +237,7 @@ export function ReceiptList(props: {
         {props.settings.autoConfirm
           ? <>결재경로설정 [확인]과 <b>{props.page === 'receipt' ? '[접수]' : '[문서처리]'}까지</b> 눌러요. </>
           : <>{props.settings.autoConfirm ? '결재경로설정 [확인]까지 눌러요.' : '결재경로설정 [확인] 직전에 멈춰요.'}{' '}<b>{T.finish} 직접</b> 눌러 주세요. </>}
-        애매하면 [열기]로 읽어 보고 배부하세요.
+        애매하면 제목을 눌러 열어 보고 배부하세요.
       </p>}
     </section>
   );
@@ -261,7 +254,7 @@ function Item(props: {
   onPick: (key: string) => void;
   onAssign: (handler: Staff, line: Staff[], corrected: boolean) => void;
   onSelf: () => void;
-  onOpen: () => void;
+  onOpen: (row: WebRow) => void;
 }) {
   const { row, s, staff } = props;
   const { key, handler, line, noId, canAssign } = assignOf(s, props.pick, staff, props.headOn);
@@ -276,7 +269,7 @@ function Item(props: {
             title={!props.check.enabled ? '본인 접수로 넘긴 공문이에요' : props.check.ready ? '일괄 배부에 넣기 (크롬 목록 체크와 함께 바뀌어요)' : '담당자를 고르면 일괄 배부에 들어가요'}
             onChange={props.check.toggle} />
         )}
-        <p class="doc-title" title={row.title}>{row.title}</p>
+        <TitleLink row={row} onOpen={props.onOpen} hint="눌러서 공문을 열어요. 본문·첨부까지 보고 배부할 수 있어요" />
       </div>
       <p class="doc-meta">
         {row.dept && <span>{row.dept}</span>}
@@ -322,7 +315,6 @@ function Item(props: {
               title={noId.length ? `${noId.map((x) => x.name).join(', ')}님은 동명이인이 있어 사용자ID가 필요해요` : '공문을 열고 결재경로에 넣어요'}>
               지정
             </button>
-            <button class="secondary sm" onClick={props.onOpen} title="공문을 열어 본문·첨부까지 보고 배부해요">열기</button>
             {s.suggestSelf && <button class="secondary sm" onClick={props.onSelf} title="배부하지 않고 직접 처리해요">본인 접수</button>}
           </div>
           {noId.length > 0 && <p class="small warn-text">동명이인이 있어 사용자ID가 필요해요 (담당자 탭).</p>}
@@ -332,7 +324,7 @@ function Item(props: {
   );
 }
 
-/** 교사·장학사 목록: [열기] 버튼 대신 하이퍼링크처럼 누르는 제목 */
+/** 공문 목록 제목: [열기] 버튼 대신 하이퍼링크처럼 누르면 열린다 (모든 역할) */
 function TitleLink(props: { row: WebRow; onOpen: (row: WebRow) => void; hint: string }) {
   const { row } = props;
   return (

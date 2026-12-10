@@ -157,7 +157,7 @@ export interface WebRow {
   kind?: string;
   /** 크롬 목록에서 줄 맨 앞 선택 체크박스가 체크되어 있는가 */
   checked?: boolean;
-  /** 배부할 공문이 아니라 결재할 문서 (결재대기의 내부결재 등). [열기]만 */
+  /** 배부할 공문이 아니라 결재할 문서 (결재대기의 내부결재 등). 제목을 눌러 열기만 */
   approval?: boolean;
 }
 

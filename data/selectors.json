@@ -208,7 +208,7 @@
         "columns": { "title": "제목", "docNo": "문서번호", "drafter": "기안자", "dept": "기안부서", "received": "수신일시" }
       },
       "sanctn": {
-        "comment": "결재대기. 문서번호는 우리 접수번호, 기안(발송)부서 = '기관 부서'. 배부는 문서종류가 '수신'인 줄만, 그 밖의 줄(내부결재 등)은 '결재할 문서'로 [열기]만. 제목을 열면 retrieveDoccrdSanctn.do",
+        "comment": "결재대기. 문서번호는 우리 접수번호, 기안(발송)부서 = '기관 부서'. 배부는 문서종류가 '수신'인 줄만, 그 밖의 줄(내부결재 등)은 '결재할 문서'로 열기만. 제목을 열면 retrieveDoccrdSanctn.do",
         "pageUrlContains": "retrieveSanctnWaitDocList.do",
         "receiptCard": false,
         "onlyKind": "수신",

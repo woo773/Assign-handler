@@ -704,7 +704,7 @@ function Home(props: {
           onCheck={props.onListCheck} onSeq={props.onSeq} seqBusy={props.seqBusy} />
       );
     }
-    // 교사: 결재대기 목록을 읽었으면 [열기]와 [하나씩 차례로 열면서 처리하기]만
+    // 교사: 결재대기 목록을 읽었으면 제목 열기와 [하나씩 차례로 열면서 처리하기]만
     if (checksMine(props.settings.role) && props.list.rows.length > 0) {
       return (
         <ReceiptList rows={props.list.rows} state={props.list.state} page="sanctn" staff={props.staff} history={props.history}
