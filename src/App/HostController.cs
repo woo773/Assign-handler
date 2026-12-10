@@ -68,6 +68,8 @@ namespace GongmunHelper.App
         private DateTime _webCheckSetAt = DateTime.MinValue;
         private bool _webHiddenByUser;
         private int _webBusy;
+        /// <summary>읽는 중에 들어온 '새로 읽기' 요청 (차례로 열기가 기다리는 목록이 빠지지 않게, 끝나면 한 번 더 읽음)</summary>
+        private bool _webAgain;
         private DispatcherTimer _webTimer;
         /// <summary>목록에서 [지정]을 눌러 공문 창이 열리기를 기다리는 중</summary>
         private ListOpen _pendingOpen;
@@ -391,22 +393,32 @@ namespace GongmunHelper.App
         /// 목록을 읽어 UI로 보낸다. force = 사용자가 [새로 읽기]를 눌렀거나 공문 창을 닫은 뒤 (못 읽어도 알려 줌).
         /// UIA는 작업 스레드 풀(MTA)에서 읽는다. 제목·이름은 로그에 남기지 않는다.
         /// </summary>
-        private void RefreshList(bool force)
+        /// <param name="search">공문 창을 닫고 목록으로 돌아온 경우: 읽기 전에 크롬 목록의 [조회]를 한 번 눌러 목록을 새로 불러온다
+        /// (2026-12-10 사용자 지시, 모든 역할). [조회]만 누르고 다른 버튼은 누르지 않는다.</param>
+        private void RefreshList(bool force, bool search = false)
         {
             if (!ListMode) return;
-            if (Interlocked.Exchange(ref _webBusy, 1) == 1) return;
+            if (Interlocked.Exchange(ref _webBusy, 1) == 1) { if (force) _webAgain = true; return; }
             IntPtr only = force ? IntPtr.Zero : NativeUi.GetForegroundWindow();
+            IntPtr searchWin = search && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin) ? _webWin : IntPtr.Zero;
             string pageKey = ListPageKey;
             if (force) _panel.Post(new { type = "list:reading" });
             DateTime readAt = DateTime.UtcNow;
             Task.Run(() =>
             {
+                if (searchWin != IntPtr.Zero)
+                {
+                    try { Log.Info("list.search", _web.ClickRefresh(pageKey, searchWin) ? "ok" : "skip"); }
+                    catch (Exception) { Log.Warn("list.search_failed"); }
+                    readAt = DateTime.UtcNow;
+                }
                 WebListResult res;
                 try { res = _web.Read(pageKey, only); }
                 catch (Exception) { Log.Warn("list.read_failed"); res = new WebListResult(); }
                 _ui.BeginInvoke(new Action(() =>
                 {
                     Interlocked.Exchange(ref _webBusy, 0);
+                    if (_webAgain) { _webAgain = false; _ui.BeginInvoke(new Action(() => RefreshList(true))); }
                     if (pageKey != ListPageKey) return;   // 읽는 사이 역할이 바뀜
                     if (!res.OnPage)
                     {
@@ -733,7 +745,7 @@ namespace GongmunHelper.App
             if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin) && !_webHiddenByUser)
             {
                 _panel.DockToList(_webWin);
-                RefreshList(true);
+                RefreshList(true, search: true);
                 return;
             }
             _panel.HidePanel();
@@ -1288,7 +1300,13 @@ namespace GongmunHelper.App
             if (_active != IntPtr.Zero && NativeUi.IsWindow(_active)) { _panel.Reposition(); return; }
             _active = IntPtr.Zero;
             // 목록에서 배부하던 중이면(접수 뒤 공문 창이 닫힘) 크롬 목록 옆으로 — 일괄 배부 중 패널이 튀지 않게, 포커스도 빼앗지 않음
-            if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin)) { _panel.DockToList(_webWin); return; }
+            if (ListMode && _webWin != IntPtr.Zero && NativeUi.IsWindow(_webWin))
+            {
+                _panel.DockToList(_webWin);
+                // 처리 뒤 공문 창이 닫혔으면 크롬 목록 [조회]를 눌러 처리한 공문이 남아 보이지 않게 (2026-12-10 사용자 지시)
+                if (_pendingOpen == null) RefreshList(true, search: true);
+                return;
+            }
             _panel.ShowStandalone();
         }
 

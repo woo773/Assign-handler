@@ -194,7 +194,7 @@
   },
 
   "webList": {
-    "comment": "크롬 K-에듀파인 목록 (UI 자동화로 읽기). 주무관은 [접수대기], 교감은 [결재대기]에서 바로 배부. 제목 링크만 누른다 (일괄접수 등 다른 버튼은 누르지 않음)",
+    "comment": "크롬 K-에듀파인 목록 (UI 자동화로 읽기). 주무관은 [접수대기], 교감은 [결재대기]에서 바로 배부. 제목 링크와 [조회](열기 전, 공문 창을 닫고 돌아온 뒤)만 누른다 (일괄접수 등 다른 버튼은 누르지 않음)",
     "browserProcesses": ["chrome", "msedge"],
     "windowClass": "Chrome_WidgetWin_1",
     "windowTitleContains": "에듀파인",

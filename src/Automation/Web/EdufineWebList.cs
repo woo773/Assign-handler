@@ -46,6 +46,8 @@ namespace GongmunHelper.Automation.Web
     {
         private static readonly Guid IID_IAccessible = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
         private readonly WebListRules _r;
+        /// <summary>[조회] 누르기와 '새로 고쳐 열기'가 겹치지 않게 (목록이 두 번 다시 그려지는 사이 제목을 누르지 않도록)</summary>
+        private static readonly object SearchLock = new object();
         private readonly HashSet<IntPtr> _woken = new HashSet<IntPtr>();
 
         public EdufineWebList(Selectors sel) { _r = sel.WebList; }
@@ -143,8 +145,11 @@ namespace GongmunHelper.Automation.Web
         {
             var page = Page(pageKey);
             if (page == null) throw new StopException(StopCode.ConfigError, "목록 설정이 없어요.");
-            if (!string.IsNullOrEmpty(page.RefreshId) || !string.IsNullOrEmpty(page.RefreshLinkName)) Refresh(window, page, want);
-            Open(pageKey, window, want);
+            lock (SearchLock)
+            {
+                if (!string.IsNullOrEmpty(page.RefreshId) || !string.IsNullOrEmpty(page.RefreshLinkName)) Refresh(window, page, want);
+                Open(pageKey, window, want);
+            }
         }
 
         /// <summary>
@@ -178,12 +183,38 @@ namespace GongmunHelper.Automation.Web
             return t == null ? rows.Select(x => x.Row).ToList() : ReadRows(t, page).Select(x => x.Row).ToList();
         }
 
-        private void Refresh(IntPtr window, WebListPage page, WebRow want)
+        /// <summary>
+        /// 공문 창을 닫고 목록으로 돌아왔을 때 목록 화면의 [조회]만 한 번 누른다 (2026-12-10 사용자 지시: 처리한 공문이 남아 보이던 문제).
+        /// 새 표가 그려질 때까지(옛 표와 다른 요소) 기다린다. 목록이 안 보이거나 [조회]를 못 찾으면 누르지 않고 false.
+        /// </summary>
+        public bool ClickRefresh(string pageKey, IntPtr window)
+        {
+            var page = Page(pageKey);
+            if (page == null || window == IntPtr.Zero) return false;
+            lock (SearchLock) return ClickRefreshLocked(page, window);
+        }
+
+        private bool ClickRefreshLocked(WebListPage page, IntPtr window)
         {
             var table = FindTable(window, page);
-            if (table == null) return;   // 목록이 안 보이면 Open이 알맞게 멈춘다
+            if (table == null) return false;
             int[] oldId = null;
             try { oldId = table.GetRuntimeId(); } catch { }
+            var btn = FindRefreshButton(table, page);
+            if (btn == null) return false;
+            ((InvokePattern)btn.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            return Waiter.Until(() =>
+            {
+                var t = FindTable(window, page);
+                if (t == null) return false;
+                int[] id = null;
+                try { id = t.GetRuntimeId(); } catch { return false; }
+                return oldId == null || id == null || !id.SequenceEqual(oldId);
+            }, page.RefreshTimeoutMs, 200);
+        }
+
+        private static AutomationElement FindRefreshButton(AutomationElement table, WebListPage page)
+        {
             AutomationElement doc = null;
             try
             {
@@ -204,7 +235,18 @@ namespace GongmunHelper.Automation.Web
                 if (links.Count == 1) btn = links[0];
             }
             if (btn == null || !(btn.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is bool ok) || !ok)
-                return;   // [조회]를 못 찾으면 예전처럼 그대로 연다
+                return null;
+            return btn;
+        }
+
+        private void Refresh(IntPtr window, WebListPage page, WebRow want)
+        {
+            var table = FindTable(window, page);
+            if (table == null) return;   // 목록이 안 보이면 Open이 알맞게 멈춘다
+            int[] oldId = null;
+            try { oldId = table.GetRuntimeId(); } catch { }
+            var btn = FindRefreshButton(table, page);
+            if (btn == null) return;   // [조회]를 못 찾으면 예전처럼 그대로 연다
             ((InvokePattern)btn.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
             // 새 표가 그려지고(옛 표와 다른 요소) 그 공문 줄이 보일 때까지 기다린다
             bool fresh = Waiter.Until(() =>
