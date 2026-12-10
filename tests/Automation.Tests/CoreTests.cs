@@ -189,6 +189,13 @@ namespace GongmunHelper.Automation.Tests
             Assert.False(r.Decide("문서를 결재하시겠습니까 ?", null).AutoPress);
             Assert.False(r.Decide("문서를 결재하시겠습니까 ?", "confirm").AutoPress);
             Assert.False(r.Decide("문서를 결재하시겠습니까? 결재올림", "docProcess").AutoPress);
+            // 대국민공개 '공개' 문서의 결재 확인 (2026-12-11): 문서처리 단계에서만, 줄바꿈은 상관없이 글자가 같을 때만
+            const string pub = "주의! 공개 문서는 국민에게 즉시 공개됩니다.\r\n결재 전에 주민번호, 휴대전화번호 등 민감정보가 있는지 한번 더 확인하여 주시기 바랍니다.\r\n\r\n문서를 결재하시겠습니까?";
+            Assert.True(r.Decide(pub, "sanctnProcess").AutoPress);
+            Assert.True(r.Decide(pub, "docProcess").AutoPress);
+            Assert.False(r.Decide(pub, null).AutoPress);
+            Assert.False(r.Decide(pub, "confirm").AutoPress);
+            Assert.False(r.Decide(pub.Replace("공개 문서는", "비공개 문서는"), "sanctnProcess").AutoPress);
             // 주무관 접수 확인은 접수 단계에서만
             Assert.True(r.Decide("문서를 접수하시겠습니까 ?", "receipt").AutoPress);
             Assert.False(r.Decide("문서를 접수하시겠습니까 ?", "docProcess").AutoPress);
