@@ -492,8 +492,8 @@ export function App() {
     <div class="shell">
       <header class="top">
         <div class="brand">
-          <span class="logo" aria-hidden="true">✦</span>
-          <span>공문 배부 도우미</span>
+          {/* 제목 글자는 빼고 로고만 (탭 이름이 길어져 머리가 두 줄로 접혔음) */}
+          <span class="logo" title="공문 배부 도우미" aria-label="공문 배부 도우미">✦</span>
           {demo && <span class="tag">시연</span>}
           {settings.role && <span class="tag role" title="설정에서 바꿀 수 있어요">{ROLE_LABEL[settings.role]}</span>}
         </div>
