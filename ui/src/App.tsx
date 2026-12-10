@@ -44,7 +44,7 @@ interface AttachState {
   files: { name: string; ok: boolean; problem: string | null; tables: string[][][]; pick?: boolean }[];
 }
 
-const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'save', autoFinish: false, orgName: '', role: '', me: '' };
+const DEFAULT_SETTINGS: Settings = { autoConfirm: false, confidentRatio: 1.6, historyDays: 365, orgKind: 'school', autoBody: false, autoUpdate: true, tkSave: 'direct', autoFinish: false, orgName: '', role: '', me: '' };
 
 const CONF_TEXT: Record<Confidence, string> = {
   strong: '유력한 담당자예요',
@@ -197,10 +197,10 @@ export function App() {
   };
   const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
   settingsRef.current = settings;
-  /** 편철 후 저장: 과제카드를 편철하면 이 공문 창에서 💾 PC저장을 연다 */
+  /** 저장 후 편철: 과제카드를 편철하면 이 공문 창에서 💾 PC저장을 연다 */
   const saveAfter = useRef<string | null>(null);
   /**
-   * 본인 접수 → 과제카드. '편철 후 저장'이면 과제카드를 편철한 뒤 💾 PC저장을 열어 저장을 마칠(또는 건너뛸) 때까지 기다린다.
+   * 본인 접수 → 과제카드. '저장 후 편철'이면 과제카드를 편철한 뒤 💾 PC저장을 열어 저장을 마칠(또는 건너뛸) 때까지 기다린다.
    */
   const startSelf = (cardId: string, receipt: boolean, mode?: SelfMode) => {
     const st = settingsRef.current;
@@ -214,7 +214,7 @@ export function App() {
     afterRole(cardId, receipt, mode);
   };
   /**
-   * 본인 접수: (업무담당자가 된 뒤) 과제카드 추천. '편철 후 저장'이면 편철을 마친 뒤 💾 PC저장.
+   * 본인 접수: (업무담당자가 된 뒤) 과제카드 추천. '저장 후 편철'이면 편철을 마친 뒤 💾 PC저장.
    * 업무담당자는 과제카드가 없으면 에듀파인이 PC저장 전에 과제카드선택 창을 먼저 띄운다 → 저장부터 하면 과제카드를 두 번 고르게 된다 (2026-12-09 요청).
    */
   const afterRole = (cardId: string, receipt: boolean, mode?: SelfMode) => {
@@ -222,7 +222,7 @@ export function App() {
     saveAfter.current = (mode ?? st.tkSave) === 'save' && !receipt && fileRole(st.role) ? cardId : null;
     showTaskCards(cardId, false);
   };
-  /** 과제카드를 편철했다 → '편철 후 저장'이면 💾 PC저장, 아니면 마무리(공개 여부 → 문서처리) */
+  /** 과제카드를 편철했다 → '저장 후 편철'이면 💾 PC저장, 아니면 마무리(공개 여부 → 문서처리) */
   const afterFiled = (cardId: string, name: string) => {
     if (saveAfter.current === cardId) {
       saveAfter.current = null;
@@ -389,7 +389,7 @@ export function App() {
           break;
         }
         case 'savepc:result':
-          // 편철 후 저장: 저장 창이 닫혔거나(또는 건너뜀·실패) → 마무리 (공개 여부 → 문서처리). 과제카드는 이미 편철함
+          // 저장 후 편철: 저장 창이 닫혔거나(또는 건너뜀·실패) → 마무리 (공개 여부 → 문서처리). 과제카드는 이미 편철함
           {
             const t = tkRef.current;
             if (!t || t.status !== 'saving' || t.cardId !== m.cardId) break;
@@ -847,7 +847,7 @@ function Recommend(props: {
   goSettings: () => void;
 }) {
   const { info, staff, history, settings, duty } = props;
-  /** 교감·부장 결재대기 공문: 본인 접수 대신 '편철 후 저장'·'바로 편철' 버튼 */
+  /** 교감·부장 결재대기 공문: 본인 접수 대신 '저장 후 편철'·'바로 편철' 버튼 */
   const canFile = fileRole(settings.role) && !info.receipt;
 
   const attach = props.attach && props.attach.cardId === props.cardId ? props.attach : null;
@@ -937,15 +937,19 @@ function Recommend(props: {
     props.onSelf(record(key, key === SELF ? !suggestSelf : defaultKey !== key), mode);
     setSelfDone(label);
   };
-  /** 편철 후 저장 · 바로 편철 (본인 접수로 기억하고 과제카드로) */
-  const fileButtons = (key: string, primary: boolean) => (
-    <>
-      <button class={primary ? 'primary' : 'secondary'} disabled={!!selfDone} onClick={() => keepSelf(key, '본인 접수로', 'save')}
-        title="과제카드를 추천해요. 고른 카드로 편철하면 💾 PC저장 창을 열어요">편철 후 저장</button>
-      <button class="secondary" disabled={!!selfDone} onClick={() => keepSelf(key, '본인 접수로', 'direct')}
+  /** 저장 후 편철 · 바로 편철 (본인 접수로 기억하고 과제카드로) */
+  // 설정에서 고른 방식(기본 바로 편철)을 앞에, 큰 버튼으로
+  const fileButtons = (key: string, primary: boolean) => {
+    const save = (main: boolean) => (
+      <button class={main ? 'primary' : 'secondary'} disabled={!!selfDone} onClick={() => keepSelf(key, '본인 접수로', 'save')}
+        title="과제카드를 추천해요. 고른 카드로 편철하면 💾 PC저장 창을 열어요">저장 후 편철</button>
+    );
+    const direct = (main: boolean) => (
+      <button class={main ? 'primary' : 'secondary'} disabled={!!selfDone} onClick={() => keepSelf(key, '본인 접수로', 'direct')}
         title="바로 과제카드를 추천해요">바로 편철</button>
-    </>
-  );
+    );
+    return settings.tkSave === 'save' ? <>{save(primary)}{direct(false)}</> : <>{direct(primary)}{save(false)}</>;
+  };
 
   // 공문 창이 앞에 있을 때도 Enter로 지정하도록: 지금 [지정하기]를 누를 수 있는지 본체에 알린다 (본체가 Enter 단축키를 켜고 끔)
   useEffect(() => {
@@ -1026,7 +1030,7 @@ function Recommend(props: {
       ) : checksMine(role) ? (
         <TeacherCheck rec={rec} me={me} meKey={meKey} goSettings={props.goSettings}
           done={!!selfDone} onReceive={() => keepSelf(meKey, '내 업무로')}
-          // 팀장: 결재대기 공문은 '편철 후 저장'·'바로 편철'로 본인 접수 (결재는 사용자가 직접)
+          // 팀장: 결재대기 공문은 '저장 후 편철'·'바로 편철'로 본인 접수 (결재는 사용자가 직접)
           file={canFile ? (primary) => fileButtons(meKey, primary) : undefined}>
           {viewerBox}
         </TeacherCheck>
@@ -1145,7 +1149,7 @@ function TeacherCheck(props: {
   rec: ReturnType<typeof recommend>; me: Staff | null; meKey: string; goSettings: () => void;
   /** 배부하지 않고 내 업무로 접수 (기록만 남김. 에듀파인 [접수]는 사용자가 직접 누름) */
   done: boolean; onReceive: () => void; children: ComponentChildren;
-  /** 팀장: [내 업무로 접수] 대신 '편철 후 저장'·'바로 편철' 버튼 (primary = 내 업무가 유력) */
+  /** 팀장: [내 업무로 접수] 대신 '저장 후 편철'·'바로 편철' 버튼 (primary = 내 업무가 유력) */
   file?: (primary: boolean) => ComponentChildren;
 }) {
   const { rec, me, meKey } = props;
@@ -1532,9 +1536,10 @@ function SettingsView(props: {
       {s.role !== 'clerk' && (
         <fieldset class="kind">
           <legend>본인 접수할 때</legend>
-          <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave !== 'direct'} onChange={() => setS({ ...s, tkSave: 'save' })} /> 편철 후 저장</label>
-          <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave === 'direct'} onChange={() => setS({ ...s, tkSave: 'direct' })} /> 바로 편철</label>
-          <small class="muted">{s.tkSave === 'direct'
+          {/* 기본은 바로 편철 (2026-12-10 사용자 지시) */}
+          <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave !== 'save'} onChange={() => setS({ ...s, tkSave: 'direct' })} /> 바로 편철 (기본)</label>
+          <label class="inline"><input type="radio" name="tkSave" checked={s.tkSave === 'save'} onChange={() => setS({ ...s, tkSave: 'save' })} /> 저장 후 편철</label>
+          <small class="muted">{s.tkSave !== 'save'
             ? '공문이 열리면 바로 과제카드를 추천해요. 과제카드를 누르면 바로 편철해요.'
             : '과제카드를 추천해요. 고른 카드로 편철하면 💾 PC저장 창을 열어 드려요. 저장을 마치면(또는 [이번엔 저장 없음]) 공개 여부를 보여 드려요.'}</small>
         </fieldset>

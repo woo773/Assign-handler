@@ -6,7 +6,7 @@ import type { StepInfo, TaskCard, TaskCardRecord } from './types.ts';
 export type TaskCardState =
   /** 본인 접수: 내가 업무관리자로 들어와 있으면 결재경로에서 업무담당자로 바꾸는 중 (확인부터) */
   | { status: 'role'; cardId: string; label?: string; mode?: 'save' | 'direct' }
-  /** 본인 접수 '편철 후 저장': 과제카드(name)를 편철한 뒤 💾 PC저장을 기다리는 중 */
+  /** 본인 접수 '저장 후 편철': 과제카드(name)를 편철한 뒤 💾 PC저장을 기다리는 중 */
   | { status: 'saving'; cardId: string; name: string; message?: string }
   | { status: 'reading'; cardId: string }
   /** cached = 저장해 둔 목록으로 추천 (과제카드 창은 누를 때 연다) */
@@ -36,7 +36,7 @@ export function TaskCardBox(props: {
   onFinishProcess: () => void;
   /** wordsEach = 공문마다 편철 기록에 남길 제목 낱말 (보통 한 건, 일괄과제결재면 여러 건) */
   onApply: (card: TaskCard, wordsEach: string[][], dept: string) => void;
-  /** 편철 후 저장: [이번엔 저장 없음] */
+  /** 저장 후 편철: [이번엔 저장 없음] */
   onSaveSkip: () => void;
   /** 저장해 둔 목록 대신 과제카드 창을 열어 목록을 새로 읽기 */
   onRefreshList: () => void;

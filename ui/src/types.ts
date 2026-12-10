@@ -51,7 +51,7 @@ export interface HistoryRecord {
  *  teacher 교사: 실무 담당. 배부하지 않고, 내 업무가 맞는지 확인
  *  clerk  주무관: 접수 공문을 처음 나누는 사람 (학교 행정실 또는 교육청 부서 서무)
  *  officer 장학사: 교육지원청 실무 담당. 교사처럼 배부하지 않고, 내 업무가 맞는지 확인하고 접수
- *  lead   팀장: 교감과 교사 사이. 결재하거나 본인이 접수(편철 후 저장·바로 편철). 배부하지 않음
+ *  lead   팀장: 교감과 교사 사이. 결재하거나 본인이 접수(저장 후 편철·바로 편철). 배부하지 않음
  */
 export type Role = 'vp' | 'head' | 'teacher' | 'clerk' | 'officer' | 'lead';
 

@@ -57,7 +57,7 @@ export const checksMine = (r: Role | '') => r === 'teacher' || r === 'officer' |
 export const homeTabLabel = (r: Role | '') =>
   r === 'teacher' || r === 'officer' ? '접수·결재' : r === 'clerk' ? '배부' : '배부·결재';
 
-/** 결재대기 공문을 본인 접수할 때 '편철 후 저장'·'바로 편철'을 고르는 역할 (교감·부장·팀장) */
+/** 결재대기 공문을 본인 접수할 때 '저장 후 편철'·'바로 편철'을 고르는 역할 (교감·부장·팀장) */
 export const fileRole = (r: Role | '') => r === 'vp' || r === 'head' || r === 'lead';
 
 /** 교육청·교육지원청에서 쓰는 역할 (업무분장표 기본값이 부서 업무분장표) */
