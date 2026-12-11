@@ -261,8 +261,9 @@ namespace GongmunHelper.Automation.Dom
         public string PostEval(string functionBody)
         {
             string key = "data-gh-v" + (++_token) + "-" + Environment.TickCount.ToString("x");
+            // 빈 글자는 COM을 거치면 null로 읽혀 '아직 안 끝남'과 구별이 안 된다 → 앞에 '=' 한 글자를 붙여 보낸다 (2026-12-11 공람 멈춤)
             Post("var v;try{v=(function(){" + functionBody + "})();}catch(e){v='!ERR '+(e&&e.message);}" +
-                 "document.documentElement.setAttribute('" + key + "',v==null?'':String(v));");
+                 "document.documentElement.setAttribute('" + key + "','='+(v==null?'':String(v)));");
             return key;
         }
 
@@ -272,8 +273,9 @@ namespace GongmunHelper.Automation.Dom
             dynamic de;
             try { de = Document.documentElement; } catch { return null; }
             string v = Attr(de, key);
-            if (v != null) { try { de.removeAttribute(key); } catch { } }
-            return v;
+            if (v == null) return null;
+            try { de.removeAttribute(key); } catch { }
+            return v.Length > 0 && v[0] == '=' ? v.Substring(1) : v;
         }
 
         /// <summary>요소 클릭을 비동기로 보낸다 (모달을 여는 버튼에도 안전).</summary>
