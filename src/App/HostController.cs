@@ -43,7 +43,7 @@ namespace GongmunHelper.App
         private string _activeCardId;
         private object _activeDoc;
         private object _activeBody;   // 본문은 메모리에만 (UI가 다시 읽힐 때 재전송용)
-        private bool _bodyBusy;
+        private volatile bool _bodyBusy;
         private bool _running;
         /// <summary>지금 공문 창이 기안 문서(결재선에 '기안' 줄, '접수' 줄 없음)인가 — 추천 대신 [결재하기](F7)</summary>
         private bool _activeDrafted;
@@ -972,6 +972,17 @@ namespace GongmunHelper.App
         /// 본인 접수 전에 공람만 지정 (2026-12-11 사용자 지시). 과제카드·[문서처리] 전에 UI가 부른다.
         /// 끝나면 viewers:result(ok/failed/skipped)를 보낸다. 멈추면 화면은 그대로 둔다.
         /// </summary>
+        /// <summary>
+        /// 공문을 열 때 뒤에서 공람그룹·본문을 읽는 중이면 끝날 때까지 기다린다.
+        /// 공람그룹을 읽느라 같은 공람지정 창을 열고 닫는 중에 지정을 시작하면 창이 바뀌어 응답이 끊긴다 (2026-12-11 멈춤)
+        /// </summary>
+        private void WaitBackgroundRead()
+        {
+            if (!_bodyBusy) return;
+            if (!Waiter.Until(() => !_bodyBusy, 30000, 200))
+                throw new StopException(StopCode.PreconditionFailed, "공문 내용을 아직 읽는 중이라 공람을 지정하지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+        }
+
         private void OnViewersApply(JObject m)
         {
             string cardId = (string)m["cardId"];
@@ -995,6 +1006,7 @@ namespace GongmunHelper.App
                     if (card == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못해서 멈췄어요.");
                     if (!ViewerAppoint.Applicable(_sel, card))
                         throw new StopException(StopCode.PreconditionFailed, "이 공문 창에는 [공람지정] 버튼이 없어요. 공람은 직접 지정해 주세요.");
+                    WaitBackgroundRead();
                     var va = new ViewerAppoint(_sel, wins, new AlertGuard(wins, _rules));
                     va.Progress += e => reply(new { type = "viewers:step", cardId, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() });
                     var r = va.Run(card, viewers);
@@ -1090,6 +1102,7 @@ namespace GongmunHelper.App
                 ViewerResult vres = null;
                 Action<int> runViewers = at =>
                 {
+                    WaitBackgroundRead();
                     var va = new ViewerAppoint(_sel, wins, guard);
                     va.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new
                     {

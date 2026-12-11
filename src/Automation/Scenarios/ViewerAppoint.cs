@@ -48,6 +48,10 @@ namespace GongmunHelper.Automation.Scenarios
         private readonly WxsWindows _wins;
         private readonly AlertGuard _alerts;
         private WxsScreen _dlg;
+        private Screen _ca;
+        /// <summary>창이 열렸는지 확인하려고 보낸 시험 스크립트 열쇠 (돌아와야 '열림'으로 본다)</summary>
+        private string _pingKey;
+        private int _pingAt;
 
         public event Action<StepEvent> Progress;
 
@@ -65,6 +69,7 @@ namespace GongmunHelper.Automation.Scenarios
         public ViewerResult Run(WxsScreen card, ViewerPlan plan)
         {
             var ca = _sel.CnrsAppn;
+            _ca = ca;
             var dc = _sel.DocCard;
             var res = new ViewerResult();
             var sw = Stopwatch.StartNew();
@@ -87,11 +92,27 @@ namespace GongmunHelper.Automation.Scenarios
                         _dlg = _wins.FindDialog(ca);
                         if (_dlg == null) { card.Page.PostClick(dc.Id("viewerAppoint")); clicked = true; }
                     },
+                    // 공람지정 창은 먼저 같은 주소의 넘김 화면을 띄운 뒤 진짜 화면으로 바뀐다 → 매번 새로 찾고,
+                    // 화면 요소가 다 있고 시험 스크립트가 실제로 돌아올 때만 '열림'으로 본다 (2026-12-11 '응답 없음' 멈춤)
                     Verify = () =>
                     {
-                        if (_dlg == null || !_dlg.IsAlive) _dlg = _wins.FindDialog(ca);
-                        return _dlg != null && _dlg.Page.IsComplete && _dlg.Page.Exists(ca.Id("groupTreeCmmn"))
-                            && _dlg.Page.Exists(ca.Id("targetTable")) && _dlg.Page.Exists(ca.Id("moveButton"));
+                        var d = _wins.FindDialog(ca);
+                        if (d == null) return false;
+                        if (!(d.Page.IsComplete && d.Page.Exists(ca.Id("groupTreeCmmn")) && d.Page.Exists(ca.Id("targetTable"))
+                              && d.Page.Exists(ca.Id("moveButton")))) { _pingKey = null; return false; }
+                        // 시험 스크립트가 2초 안에 안 돌아오면 (넘김 화면에 보냈을 수 있다) 새로 찾은 화면에 다시 보낸다
+                        if (_pingKey != null && Environment.TickCount - _pingAt > 2000) _pingKey = null;
+                        if (_pingKey == null)
+                        {
+                            _dlg = d;
+                            _pingAt = Environment.TickCount;
+                            _pingKey = _dlg.Page.PostEval("return (typeof fncVerify=='function')?'1':'0';");
+                            return false;
+                        }
+                        string v = _dlg.Page.EvalResult(_pingKey);
+                        if (v == null) return false;
+                        _pingKey = null;
+                        return v == "1";
                     },
                     TimeoutMs = Math.Max(_sel.Timeouts.OpenDialogMs, 15000),
                     VerifyFailMessage = "공람지정 창이 열리지 않았어요. 공람은 직접 지정해 주세요.",
@@ -308,13 +329,27 @@ namespace GongmunHelper.Automation.Scenarios
         private string Eval(string body, int timeoutMs)
         {
             if (_dlg == null || !_dlg.IsAlive) throw new StopException(StopCode.WindowClosed, "공람지정 창이 닫혀서 멈췄어요. 공람은 직접 지정해 주세요.");
-            string key = _dlg.Page.PostEval(body);
             string v = null;
-            bool done = Waiter.Until(() =>
+            bool done = false;
+            // 모든 스크립트는 여러 번 돌아도 결과가 같게 만들어 두었다 → 답이 없으면 창을 새로 찾아 한 번 더 보낸다
+            for (int attempt = 0; attempt < 2 && v == null; attempt++)
             {
-                _alerts.Check(AlertContext);
-                return (v = _dlg.Page.EvalResult(key)) != null || !_dlg.IsAlive;
-            }, timeoutMs, 60);
+                if (attempt > 0)
+                {
+                    var fresh = _ca == null ? null : _wins.FindDialog(_ca);
+                    if (fresh == null) break;
+                    _dlg = fresh;
+                    Log.Info("viewer.eval_retry");
+                }
+                string key = _dlg.Page.PostEval(body);
+                var page = _dlg.Page;
+                done = Waiter.Until(() =>
+                {
+                    _alerts.Check(AlertContext);
+                    return (v = page.EvalResult(key)) != null || !_dlg.IsAlive;
+                }, Math.Max(timeoutMs, 8000), 60);
+                if (!_dlg.IsAlive) break;
+            }
             if (v == null)
                 throw new StopException(done ? StopCode.WindowClosed : StopCode.VerifyTimeout,
                     done ? "공람지정 창이 닫혀서 멈췄어요. 공람은 직접 지정해 주세요." : "공람지정 창이 응답하지 않아 멈췄어요. 공람지정 창을 확인해 주세요.");
