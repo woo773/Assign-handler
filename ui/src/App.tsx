@@ -207,13 +207,16 @@ export function App() {
   const startSelf = (cardId: string, receipt: boolean, mode?: SelfMode) => {
     const st = settingsRef.current;
     saveAfter.current = null;
-    // 결재대기 공문: 먼저 결재경로에서 내가 업무관리자면 업무담당자로 바꾼다 (본체가 self:prepared로 알려 주면 이어 감)
-    if (!receipt && st.role !== 'clerk') {
-      setTk({ status: 'role', cardId, mode });
-      send({ type: 'self:prepare', cardId });
-      return;
-    }
-    withViewers(cardId, mode, () => afterRole(cardId, receipt, mode));
+    // 공람을 맨 먼저 (2026-12-11 사용자 지시): 결재경로를 바꾸면 에듀파인이 과제카드선택 창을 바로 띄워 공람지정 창을 열 수 없다
+    withViewers(cardId, mode, () => {
+      // 결재대기 공문: 결재경로에서 내가 업무관리자면 업무담당자로 바꾼다 (본체가 self:prepared로 알려 주면 과제카드로 이어 감)
+      if (!receipt && st.role !== 'clerk') {
+        setTk({ status: 'role', cardId, mode });
+        send({ type: 'self:prepare', cardId });
+        return;
+      }
+      afterRole(cardId, receipt, mode);
+    });
   };
   /** 본인 접수에서 고른 공람 (2026-12-11): 과제카드·[문서처리] 전에 공람지정 창에서 넣는다 */
   const selfViewers = useRef<{ cardId: string; payload: ViewerPayload } | null>(null);
@@ -226,8 +229,6 @@ export function App() {
     setTk({ status: 'role', cardId, mode, viewers: true });
     send({ type: 'viewers:apply', cardId, viewers: v.payload });
   };
-  const withViewersRef = useRef(withViewers);
-  withViewersRef.current = withViewers;
   /**
    * 본인 접수: (업무담당자가 된 뒤) 과제카드 추천. '저장 후 편철'이면 편철을 마친 뒤 💾 PC저장.
    * 업무담당자는 과제카드가 없으면 에듀파인이 PC저장 전에 과제카드선택 창을 먼저 띄운다 → 저장부터 하면 과제카드를 두 번 고르게 된다 (2026-12-09 요청).
@@ -307,7 +308,7 @@ export function App() {
           const t = tkRef.current;
           if (!t || t.status !== 'role' || t.cardId !== m.cardId) break;
           if (m.state === 'failed') setTk({ status: 'failed', cardId: m.cardId, message: m.message || '업무담당자로 바꾸지 못했어요.' });
-          else { const id = m.cardId, mode = t.mode; withViewersRef.current(id, mode, () => afterRoleRef.current(id, false, mode)); }
+          else afterRoleRef.current(m.cardId, false, t.mode);
           break;
         }
         case 'viewers:step': setTk((t) => (t && t.status === 'role' && t.viewers && t.cardId === m.cardId ? { ...t, label: m.label } : t)); break;
