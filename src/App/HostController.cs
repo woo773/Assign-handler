@@ -678,8 +678,8 @@ namespace GongmunHelper.App
 
             // 기안 문서는 배부하지 않으니 본문·공람그룹을 읽지 않는다 (결재만)
             bool readBody = _data.Settings.AutoBody && !drafted;
-            // 공람그룹 목록: 프로그램을 켠 뒤 아직 못 읽었으면 이 공문 창의 공람지정 창에서 한 번 읽는다 (결재대기 카드만)
-            bool readGroups = !receipt && !drafted && _sel.CnrsAppn != null;
+            // 공람그룹 목록: 프로그램을 켠 뒤 아직 못 읽었으면 이 공문 창의 공람지정 창에서 한 번 읽는다 (접수대기 카드는 [공람지정]이 있을 때만)
+            bool readGroups = !drafted && _sel.CnrsAppn != null;
             _ui.Invoke(new Action(() =>
             {
                 if (_active != hwnd) { readBody = false; readGroups = false; return; }
@@ -688,7 +688,8 @@ namespace GongmunHelper.App
                 _activeBody = null;
                 _panel.Post(new { type = "doc", cardId = id, info = dto });
                 UpdateHotkey(NativeUi.GetForegroundWindow());
-                readGroups = readGroups && _viewerGroups == null && _viewerGroupTries < 3 && !_running;
+                // 저장해 둔 목록이 있으면 그대로 쓰고, 없거나 설정에서 [새로 불러오기]를 눌렀을 때만 공람지정 창에서 읽는다 (2026-12-11)
+                readGroups = readGroups && (_viewerGroups == null || _data.RefreshFlags.ViewerGroups) && _viewerGroupTries < 3 && !_running;
                 if (readBody && !_running) { _bodyBusy = true; _panel.Post(new { type = "doc:body", cardId = id, state = "reading" }); }
                 else readBody = false;
                 if (readGroups) { _bodyBusy = true; _viewerGroupTries++; _panel.Post(new { type = "vgroups", state = "reading" }); }
@@ -725,7 +726,12 @@ namespace GongmunHelper.App
             {
                 _bodyBusy = false;
                 if (groups != null && groups.Count > 0)
-                    _viewerGroups = new { type = "vgroups", state = "ok", groups = groups.Select(g => new { id = g.Id, name = g.Name, tree = g.Tree }).ToList() };
+                {
+                    var saved = _data.SaveViewerGroups(groups.Select(g => new SavedViewerGroup { Id = g.Id, Name = g.Name, Tree = g.Tree }));
+                    _viewerGroups = VGroupsDto(saved);
+                    PostListsState();
+                }
+                // 새로 읽지 못했으면 저장해 둔 목록을 그대로 쓴다
                 _panel.Post(_viewerGroups ?? new { type = "vgroups", state = "failed" });
             }));
         }
@@ -794,7 +800,13 @@ namespace GongmunHelper.App
                         if (prev == null || prev.Role != now.Role || prev.Me != now.Me || prev.OrgKind != now.OrgKind)
                         {
                             _data.ClearTaskCardList();
-                            _panel.Post(new { type = "tkcrd:cache", at = "", cards = new object[0] });
+                            _panel.Post(new { type = "tkcrd:cache", at = "", cards = new object[0], stale = false });
+                            // 공람그룹도 학교·부서마다 다르다
+                            _data.ClearViewerGroups();
+                            _viewerGroups = null;
+                            _viewerGroupTries = 0;
+                            _panel.Post(new { type = "vgroups", state = "none" });
+                            PostListsState();
                         }
                     }
                         _panel.Post(new { type = "settings:saved", settings = _data.Settings });
@@ -830,9 +842,18 @@ namespace GongmunHelper.App
                         break;
                     case "panel:hide": HidePanelByUser(); break;
                     case "list:refresh": RefreshList(true); break;
+                    case "lists:refresh":
+                        // 설정의 [새로 불러오기]: 다음 업무 때 과제카드·공람그룹 목록을 새로 읽는다 (그 전까지는 지금 목록 그대로)
+                        _data.MarkListsForRefresh();
+                        _viewerGroupTries = 0;
+                        { var tl = _data.LoadTaskCardList(); _panel.Post(tl != null ? (object)new { type = "tkcrd:cache", at = tl.At, cards = tl.Cards, stale = true } : new { type = "tkcrd:cache", at = "", cards = new object[0], stale = true }); }
+                        PostListsState();
+                        Log.Info("lists.refresh_marked");
+                        break;
                     case "list:open": OnListOpen(m); break;
                     case "list:check": OnListCheck(m); break;
                     case "self:prepare": OnSelfPrepare(m); break;
+                    case "viewers:apply": OnViewersApply(m); break;
                     case "draft:approve": OnDraftApprove(m); break;
                     case "assign:ready":
                         _assignReadyCard = (bool?)m["on"] == true ? (string)m["cardId"] : null;
@@ -872,8 +893,10 @@ namespace GongmunHelper.App
         private void OnUiReady()
         {
             _panel.ClearPending();
-            _panel.Post(new { type = "init", version = Version, demo = _demo, staff = _data.Staff, history = _data.History, settings = _data.Settings, dict = _deptDict, duty = _dutyDict, taskCards = _data.TaskCards, taskCardOn = _demo || _sel.TaskCard != null, tkCache = _demo ? null : _data.LoadTaskCardList() });
+            if (!_demo && _viewerGroups == null) _viewerGroups = VGroupsDto(_data.LoadViewerGroups());
+            _panel.Post(new { type = "init", version = Version, demo = _demo, staff = _data.Staff, history = _data.History, settings = _data.Settings, dict = _deptDict, duty = _dutyDict, taskCards = _data.TaskCards, taskCardOn = _demo || _sel.TaskCard != null, tkCache = _demo ? null : TkCacheDto(_data.LoadTaskCardList()) });
             PostCertState();
+            PostListsState();
             if (_viewerGroups != null) _panel.Post(_viewerGroups);
             if (_tkList != null) _panel.Post(_tkList);
             if (_updState != null) _panel.Post(_updState);
@@ -911,6 +934,7 @@ namespace GongmunHelper.App
 
             var plan = BuildPlan(m);
             if (plan == null) return;
+            var viewers = BuildViewerPlan(m["viewers"] as JObject);
 
             var record = m["record"]?.ToObject<HistoryRecord>();
             _running = true;
@@ -919,7 +943,80 @@ namespace GongmunHelper.App
             if (_demo) { _ = DemoAssignAsync(plan, record); return; }
 
             IntPtr hwnd = _active;
-            var th = new Thread(() => RunAssign(hwnd, plan, record, 0)) { IsBackground = true, Name = "gh-assign" };
+            var th = new Thread(() => RunAssign(hwnd, plan, record, 0, viewers)) { IsBackground = true, Name = "gh-assign" };
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start();
+        }
+
+        /// <summary>UI가 보낸 공람(그룹 ID·이름, 사람 사용자ID·이름). 없으면 null.</summary>
+        private static ViewerPlan BuildViewerPlan(JObject v)
+        {
+            if (v == null) return null;
+            var plan = new ViewerPlan();
+            foreach (var g in (v["groups"] as JArray) ?? new JArray())
+            {
+                string id = (string)g["id"], name = (string)g["name"];
+                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name) && !plan.Groups.Any(x => x.Key == id))
+                    plan.Groups.Add(new KeyValuePair<string, string>(id, name));
+            }
+            foreach (var p in (v["people"] as JArray) ?? new JArray())
+            {
+                string id = ((string)p["userId"] ?? "").Trim(), name = ((string)p["name"] ?? "").Trim();
+                if (id.Length == 0 && name.Length == 0) continue;
+                plan.People.Add(new KeyValuePair<string, string>(id, name));
+            }
+            return plan.IsEmpty ? null : plan;
+        }
+
+        /// <summary>
+        /// 본인 접수 전에 공람만 지정 (2026-12-11 사용자 지시). 과제카드·[문서처리] 전에 UI가 부른다.
+        /// 끝나면 viewers:result(ok/failed/skipped)를 보낸다. 멈추면 화면은 그대로 둔다.
+        /// </summary>
+        private void OnViewersApply(JObject m)
+        {
+            string cardId = (string)m["cardId"];
+            var viewers = BuildViewerPlan(m["viewers"] as JObject);
+            Action<object> reply = o => _ui.BeginInvoke(new Action(() => _panel.Post(o)));
+            if (viewers == null) { _panel.Post(new { type = "viewers:result", cardId, state = "skipped" }); return; }
+            if (_running || cardId == null || cardId != _activeCardId || _active == IntPtr.Zero)
+            {
+                _panel.Post(new { type = "viewers:result", cardId, state = "failed", message = "지금은 공람을 지정할 수 없어요. 공람은 직접 지정해 주세요." });
+                return;
+            }
+            _running = true;
+            IntPtr hwnd = _active;
+            var th = new Thread(() =>
+            {
+                object result;
+                try
+                {
+                    var wins = new WxsWindows(_sel);
+                    var card = wins.FindDocCards().FirstOrDefault(c => c.TopHwnd == hwnd);
+                    if (card == null) throw new StopException(StopCode.WindowClosed, "공문 창을 찾지 못해서 멈췄어요.");
+                    if (!ViewerAppoint.Applicable(_sel, card))
+                        throw new StopException(StopCode.PreconditionFailed, "이 공문 창에는 [공람지정] 버튼이 없어요. 공람은 직접 지정해 주세요.");
+                    var va = new ViewerAppoint(_sel, wins, new AlertGuard(wins, _rules));
+                    va.Progress += e => reply(new { type = "viewers:step", cardId, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() });
+                    var r = va.Run(card, viewers);
+                    result = new { type = "viewers:result", cardId, state = "ok", added = r.Added, notFound = r.NotFound };
+                }
+                catch (StopException ex)
+                {
+                    result = new { type = "viewers:result", cardId, state = "failed", message = ex.UserMessage };
+                }
+                catch (Exception)
+                {
+                    Log.Error("viewer.unexpected");
+                    result = new { type = "viewers:result", cardId, state = "failed", message = "공람을 지정하지 못했어요. 공람은 직접 지정해 주세요." };
+                }
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    _running = false;
+                    _panel.Post(result);
+                    EnsureVisibleAfterRun();
+                    UpdateHotkey(NativeUi.GetForegroundWindow());
+                }));
+            }) { IsBackground = true, Name = "gh-viewers" };
             th.SetApartmentState(ApartmentState.STA);
             th.Start();
         }
@@ -970,7 +1067,7 @@ namespace GongmunHelper.App
 
         /// <summary>작업 스레드(STA). 카드를 이 스레드에서 다시 찾아서 시나리오를 돌린다.
         /// offset: 앞에 붙은 단계 수 ('공문 여는 중' 단계가 있으면 1)</summary>
-        private void RunAssign(IntPtr hwnd, ApprovalLinePlan plan, HistoryRecord record, int offset)
+        private void RunAssign(IntPtr hwnd, ApprovalLinePlan plan, HistoryRecord record, int offset, ViewerPlan viewers = null)
         {
             try
             {
@@ -985,12 +1082,29 @@ namespace GongmunHelper.App
                 bool pressSanctn = !pressReceipt && (role == "vp" || role == "head") && !plan.StopBeforeConfirm
                                    && SanctnFinish.Applicable(_sel, card);
                 var guard = new AlertGuard(wins, _rules);
+                // 공람 (2026-12-11 사용자 지시): [확인]까지 자동이면 결재경로 [확인] 뒤·[접수]/[문서처리] 앞,
+                // 결재경로 [확인]을 사람이 누르면(설정 끔) 결재경로설정 창을 열기 전에 지정한다
+                bool doViewers = viewers != null && !viewers.IsEmpty && ViewerAppoint.Applicable(_sel, card);
+                bool viewersFirst = doViewers && plan.StopBeforeConfirm;
+                int vCount = doViewers ? ViewerAppoint.StepCount : 0;
+                ViewerResult vres = null;
+                Action<int> runViewers = at =>
+                {
+                    var va = new ViewerAppoint(_sel, wins, guard);
+                    va.Progress += e => _ui.BeginInvoke(new Action(() => _panel.Post(new
+                    {
+                        type = "assign:step",
+                        step = new { index = at + e.Index, total = at + e.Total, label = e.Step.Label, state = e.State.ToString().ToLowerInvariant() },
+                    })));
+                    vres = va.Run(card, viewers);
+                };
+                if (viewersFirst) { runViewers(offset); offset += vCount; }
                 var sc = new ApprovalLineScenario(_sel, wins, guard);
                 int lineTotal = 0;
                 sc.Progress += e =>
                 {
                     lineTotal = e.Total;
-                    int extra = pressReceipt || pressSanctn ? 2 : 0;
+                    int extra = (pressReceipt || pressSanctn ? 2 : 0) + (doViewers && !viewersFirst ? vCount : 0);
                     _ui.BeginInvoke(new Action(() => _panel.Post(new
                     {
                         type = "assign:step",
@@ -998,6 +1112,11 @@ namespace GongmunHelper.App
                     })));
                 };
                 var r = sc.Run(card, plan);
+                if (doViewers && !viewersFirst && r.Applied)
+                {
+                    runViewers(lineTotal + offset);
+                    offset += vCount;
+                }
                 bool received = false;
                 if (pressReceipt && r.Applied)
                 {
@@ -1021,7 +1140,8 @@ namespace GongmunHelper.App
                     sf.Run(card);
                     received = true;   // 끝까지 처리함 (UI·일괄 배부에서는 '마침'으로 본다)
                 }
-                _ui.BeginInvoke(new Action(() => Finished(r.Applied, r.StoppedBeforeConfirm, guard.AutoHandled, r.ElapsedMs, record, received)));
+                var vr = vres;
+                _ui.BeginInvoke(new Action(() => Finished(r.Applied, r.StoppedBeforeConfirm, guard.AutoHandled, r.ElapsedMs, record, received, vr)));
             }
             catch (StopException ex)
             {
@@ -1266,7 +1386,7 @@ namespace GongmunHelper.App
             return moved;
         }
 
-        private void Finished(bool applied, bool beforeConfirm, List<string> alerts, long ms, HistoryRecord record, bool received = false)
+        private void Finished(bool applied, bool beforeConfirm, List<string> alerts, long ms, HistoryRecord record, bool received = false, ViewerResult viewers = null)
         {
             _running = false;
             var moved = SaveLearnedIds();
@@ -1277,7 +1397,8 @@ namespace GongmunHelper.App
                 _panel.Post(new { type = "history:saved", history = _data.History });
             }
             catch (Exception) { Log.Warn("app.history_save_failed"); }
-            _panel.Post(new { type = "assign:done", result = new { applied, stoppedBeforeConfirm = beforeConfirm, alerts, ms, received } });
+            _panel.Post(new { type = "assign:done", result = new { applied, stoppedBeforeConfirm = beforeConfirm, alerts, ms, received,
+                viewers = viewers == null ? null : new { added = viewers.Added, notFound = viewers.NotFound } } });
             EnsureVisibleAfterRun();
         }
 
@@ -1315,6 +1436,27 @@ namespace GongmunHelper.App
         // ── 인증서 암호 자동 입력 (2026-12-04 사용자 지시) ─────────────
 
         private bool _finishRunning;
+
+        /// <summary>저장해 둔 과제카드·공람그룹 목록 상태 (설정 화면에 보임)</summary>
+        private void PostListsState()
+        {
+            if (_demo) return;
+            var tk = _data.LoadTaskCardList();
+            var vg = _data.LoadViewerGroups();
+            var f = _data.RefreshFlags;
+            _panel.Post(new
+            {
+                type = "lists:state",
+                tk = new { at = tk?.At ?? "", count = tk?.Cards.Count ?? 0, stale = f.TaskCards },
+                vg = new { at = vg?.At ?? "", count = vg?.Groups.Count ?? 0, stale = f.ViewerGroups },
+            });
+        }
+
+        private static object VGroupsDto(ViewerGroupList l) =>
+            l == null ? null : new { type = "vgroups", state = "ok", at = l.At, groups = l.Groups.Select(g => new { id = g.Id, name = g.Name, tree = g.Tree }).ToList() };
+
+        private object TkCacheDto(TaskCardList l) =>
+            l == null ? null : new { at = l.At, cards = l.Cards, stale = _data.RefreshFlags.TaskCards };
 
         private void PostCertState()
         {
@@ -1540,7 +1682,7 @@ namespace GongmunHelper.App
                     try
                     {
                         var saved = _data.SaveTaskCardList(rows.Select(r => new SavedTaskCard { Id = r.Id, Name = r.Name, Period = r.Period }));
-                        if (saved != null) _panel.Post(new { type = "tkcrd:cache", at = saved.At, cards = saved.Cards });
+                        if (saved != null) { _panel.Post(new { type = "tkcrd:cache", at = saved.At, cards = saved.Cards, stale = false }); PostListsState(); }
                     }
                     catch (Exception) { Log.Warn("tkcrd.cache_save_failed"); }
                 }));

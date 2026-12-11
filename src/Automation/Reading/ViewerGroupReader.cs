@@ -26,6 +26,7 @@ namespace GongmunHelper.Automation.Reading
     /// 공람그룹 목록 읽기 (2026-12-08 사용자 지시): 문서관리카드 [공람지정](btnCnrsAppn)을 비동기로 눌러 공람지정 창을 열고,
     /// 숨은 공람그룹 탭 안의 그룹 이름만 읽은 뒤 [닫기](fncClose)로 닫는다. 체크·이동·[확인]은 하지 않는다.
     /// 사전조건: 공문 창에 다른 대화상자·알림창이 없음. 알림창이 뜨면 누르지 않고 그만둔다(화면 그대로).
+    /// 공람지정 창이 이미 열려 있으면 그 창에서 읽기만 하고 닫지 않는다.
     /// 반드시 STA 스레드에서 부를 것.
     /// </summary>
     public sealed class ViewerGroupReader
@@ -47,11 +48,23 @@ namespace GongmunHelper.Automation.Reading
             // 사전조건: 공문 창이 살아 있고 [공람지정]이 있고, 대화상자(인증서·결재경로·문서처리 등)·알림창이 없음
             if (!card.IsAlive || !card.Page.IsComplete || !card.Page.Exists(dc.Id("viewerAppoint")))
                 return Fail("vgroup.no_button");
-            if (AnyDialog() || _alerts.Current().Count > 0) return Fail("vgroup.busy");
+            if (_alerts.Current().Count > 0) return Fail("vgroup.busy");
 
-            card.Page.PostClick(dc.Id("viewerAppoint"));
+            // 사용자가 공람지정 창을 이미 열어 두었으면 그 창에서 이름만 읽고 닫지 않는다 (2026-12-11)
+            WxsScreen dlg = _wins.FindDialog(ca);
+            bool adopted = dlg != null;
+            if (adopted)
+            {
+                if (!Waiter.Until(() => dlg.IsAlive && dlg.Page.IsComplete && dlg.Page.Exists(ca.Id("groupTreeCmmn")), 5000, 150))
+                    return Fail("vgroup.open_not_ready");
+                Log.Info("vgroup.adopt");
+            }
+            else
+            {
+                if (AnyDialog()) return Fail("vgroup.busy");
+                card.Page.PostClick(dc.Id("viewerAppoint"));
+            }
 
-            WxsScreen dlg = null;
             bool opened = Waiter.Until(() => (dlg = _wins.FindDialog(ca)) != null && dlg.Page.IsComplete
                                              && dlg.Page.Exists(ca.Id("groupTreeCmmn")),
                                        _sel.Timeouts.OpenDialogMs, 100);
@@ -83,6 +96,7 @@ namespace GongmunHelper.Automation.Reading
 
             if (_alerts.Current().Count > 0) return Fail("vgroup.alert");   // 누르지 않고 그대로 둔다
             var groups = Parse(result);
+            if (adopted) { Log.Info("vgroup.read", groups.Count, false, (int)sw.ElapsedMilliseconds); return groups.Count > 0 ? groups : null; }
             bool closed = Close(dlg, ca);
             Log.Info("vgroup.read", groups.Count, closed, (int)sw.ElapsedMilliseconds);
             return closed ? groups : (groups.Count > 0 ? groups : null);

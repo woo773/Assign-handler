@@ -120,7 +120,18 @@ export interface AssignDone {
   ms: number;
   /** 주무관: 결재경로 [확인] 뒤 [접수]까지 눌렀는가 */
   received?: boolean;
+  /** 공람 지정 결과 (공람을 고르지 않았으면 없음) */
+  viewers?: ViewerDone | null;
 }
+
+/** 공람으로 넣을 것: 공람지정 창의 그룹(체크박스 ID·이름)과 사람(사용자ID·이름) */
+export interface ViewerPayload {
+  groups: { id: string; name: string }[];
+  people: { userId: string; name: string }[];
+}
+
+/** 공람 지정 결과: 공람자 표에 새로 들어간 사람 수, 찾지 못해 빠진 사람 */
+export interface ViewerDone { added: number; notFound: string[] }
 
 export interface AssignStopped {
   message: string;
@@ -166,7 +177,14 @@ export type ListState = 'reading' | 'ok' | 'noBrowser' | 'notOnPage' | 'none';
 
 /** 과제카드선택 창의 단위과제카드 한 줄 */
 /** 저장해 둔 과제카드 목록 (창을 열지 않고 바로 추천) */
-export interface TaskCardCache { at: string; cards: TaskCard[] }
+/** stale = 설정에서 [새로 불러오기]를 눌러 다음 업무 때 과제카드 창에서 새로 읽을 목록 */
+export interface TaskCardCache { at: string; cards: TaskCard[]; stale?: boolean }
+
+/** 저장해 둔 과제카드·공람그룹 목록 상태 (설정 화면) */
+export interface ListsState {
+  tk: { at: string; count: number; stale: boolean };
+  vg: { at: string; count: number; stale: boolean };
+}
 
 export interface TaskCard {
   id: string;
@@ -206,7 +224,7 @@ export type HostMessage =
   | { type: 'doc:reading'; cardId: string }
   | { type: 'doc'; cardId: string; info: DocInfo }
   | { type: 'doc:body'; cardId: string; state: BodyState; text?: string | null; message?: string | null }
-  | { type: 'vgroups'; state: 'reading' | 'ok' | 'failed' | 'none'; groups?: { id: string; name: string; tree: string }[] }
+  | { type: 'vgroups'; state: 'reading' | 'ok' | 'failed' | 'none'; at?: string; groups?: { id: string; name: string; tree: string }[] }
   /** pick = 자동으로 열어 읽지 못함 → 저장해 둔 파일을 직접 고를 수 있음 */
   | { type: 'attach:result'; cardId: string; name: string; ok: boolean; tables?: string[][][] | null; problem?: string | null; cancelled?: boolean; pick?: boolean }
   | { type: 'doc:closed'; cardId: string }
@@ -223,6 +241,9 @@ export type HostMessage =
   /** 본인 접수 전 결재경로 확인: ok = 이미 업무담당자(또는 해당 없음), changed = 업무관리자 → 업무담당자로 바꿈, failed = 멈춤 */
   | { type: 'self:prepared'; cardId: string; state: 'ok' | 'changed' | 'failed'; message?: string | null }
   | { type: 'self:step'; cardId: string; label: string }
+  /** 본인 접수 전 공람 지정 진행·결과 */
+  | { type: 'viewers:step'; cardId: string; label: string; state: StepState }
+  | { type: 'viewers:result'; cardId: string; state: 'ok' | 'failed' | 'skipped'; added?: number; notFound?: string[]; message?: string | null }
   /** 크롬 목록에서 체크된 줄 (크롬에서 체크를 바꿨거나, 패널 체크를 크롬에 맞춘 뒤) */
   | { type: 'list:checks'; keys: string[] }
   /** 목록에서 지정 → 공문 창이 열려 이 창에서 결재경로를 지정하기 시작함 */
@@ -232,7 +253,8 @@ export type HostMessage =
   /** PC저장: waiting = 저장 창이 떠서 사람이 저장하는 중, done = 저장 창이 모두 닫힘, skipped = 기다리지 않고 넘어감 */
   | { type: 'savepc:result'; cardId: string; state: 'waiting' | 'done' | 'skipped' | 'failed'; message: string }
   /** 과제카드 창에서 목록을 새로 읽어 저장함 */
-  | { type: 'tkcrd:cache'; at: string; cards: TaskCard[] }
+  | { type: 'tkcrd:cache'; at: string; cards: TaskCard[]; stale?: boolean }
+  | ({ type: 'lists:state' } & ListsState)
   /** 기안 문서 결재: F7을 누름 / 단계 / 결과 */
   | { type: 'draft:hotkey'; cardId: string }
   /** 공문 창이 앞에 있을 때 Enter → 패널의 [지정하기] */
@@ -244,7 +266,7 @@ export type HostMessage =
 /** UI → 본체 */
 export type UiMessage =
   | { type: 'ready' }
-  | { type: 'assign'; cardId: string; people: LinePerson[]; autoConfirm: boolean; record: HistoryRecord }
+  | { type: 'assign'; cardId: string; people: LinePerson[]; autoConfirm: boolean; record: HistoryRecord; viewers?: ViewerPayload }
   | { type: 'staff:save'; staff: Staff[] }
   | { type: 'staff:import' }
   | { type: 'attach:open'; cardId: string; names: string[] }
@@ -252,6 +274,7 @@ export type UiMessage =
   | { type: 'attach:pick'; cardId: string; names: string[] }
   | { type: 'settings:save'; settings: Settings }
   | { type: 'history:clear' }
+  | { type: 'lists:refresh' }
   | { type: 'update:check' }
   | { type: 'cert:save'; password: string }
   | { type: 'cert:clear' }
@@ -268,6 +291,7 @@ export type UiMessage =
   | { type: 'list:open'; key: string }
   /** 본인 접수 전: 내가 업무관리자면 결재경로에서 업무담당자로 바꿈 */
   | { type: 'self:prepare'; cardId: string }
+  | { type: 'viewers:apply'; cardId: string; viewers: ViewerPayload }
   /** 기안 문서 [결재하기]: [문서처리] → 문서처리 창(처리구분 '결재') [확인]까지 */
   | { type: 'draft:approve'; cardId: string }
   /** [지정하기]를 지금 누를 수 있는가 (공문 창에서 Enter 단축키를 켜고 끔) */

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { inHost, onHost, send } from './bridge.ts';
 import { headOf, needsUserId, positionOf, recommend, staffKey, type Candidate, type Confidence } from './recommend.ts';
 import type {
-  AssignDone, AssignStopped, BodyState, DeptDict, DocInfo, DutyDict, HistoryRecord, ImportedStaff, ListPage, ListState, OrgKind, HostMessage, LinePerson, Role, Settings, Staff, StepInfo, TaskCardCache, UpdateState, WebRow,
+  AssignDone, AssignStopped, BodyState, DeptDict, DocInfo, DutyDict, HistoryRecord, ImportedStaff, ListPage, ListState, OrgKind, HostMessage, LinePerson, Role, Settings, Staff, StepInfo, TaskCardCache, UpdateState, ViewerPayload, WebRow, ListsState,
 } from './types.ts';
 
 /** 본인 접수할 때: save = 과제카드 편철 뒤 💾 PC저장, direct = 과제카드만 */
@@ -68,6 +68,8 @@ export function App() {
   const [view, setView] = useState<View>('home');
   const [phase, setPhase] = useState<Phase>({ kind: 'none' });
   const [error, setError] = useState<string | null>(null);
+  /** 저장해 둔 과제카드·공람그룹 목록 상태 */
+  const [lists, setLists] = useState<ListsState | null>(null);
   const [body, setBody] = useState<Body | null>(null);
   /** 공람지정 창의 공람그룹 (실행 중 한 번 읽음) */
   const [vgroups, setVgroups] = useState<VGroups>({ state: 'none', groups: [] });
@@ -211,8 +213,21 @@ export function App() {
       send({ type: 'self:prepare', cardId });
       return;
     }
-    afterRole(cardId, receipt, mode);
+    withViewers(cardId, mode, () => afterRole(cardId, receipt, mode));
   };
+  /** 본인 접수에서 고른 공람 (2026-12-11): 과제카드·[문서처리] 전에 공람지정 창에서 넣는다 */
+  const selfViewers = useRef<{ cardId: string; payload: ViewerPayload } | null>(null);
+  const viewersNext = useRef<{ cardId: string; next: () => void } | null>(null);
+  const withViewers = (cardId: string, mode: SelfMode | undefined, next: () => void) => {
+    const v = selfViewers.current;
+    selfViewers.current = null;
+    if (!v || v.cardId !== cardId || (!v.payload.groups.length && !v.payload.people.length)) { next(); return; }
+    viewersNext.current = { cardId, next };
+    setTk({ status: 'role', cardId, mode, viewers: true });
+    send({ type: 'viewers:apply', cardId, viewers: v.payload });
+  };
+  const withViewersRef = useRef(withViewers);
+  withViewersRef.current = withViewers;
   /**
    * 본인 접수: (업무담당자가 된 뒤) 과제카드 추천. '저장 후 편철'이면 편철을 마친 뒤 💾 PC저장.
    * 업무담당자는 과제카드가 없으면 에듀파인이 PC저장 전에 과제카드선택 창을 먼저 띄운다 → 저장부터 하면 과제카드를 두 번 고르게 된다 (2026-12-09 요청).
@@ -254,7 +269,8 @@ export function App() {
   const showTaskCards = (cardId: string, refresh: boolean) => {
     const cache = tkCacheRef.current;
     const doc = lastDoc.current && lastDoc.current.cardId === cardId ? lastDoc.current.info : null;
-    if (!refresh && cache && cache.cards.length > 0 && doc && doc.title.trim()) {
+    // 설정에서 [새로 불러오기]를 눌렀으면(stale) 이번에는 과제카드 창을 열어 새로 읽는다 (2026-12-11)
+    if (!refresh && cache && !cache.stale && cache.cards.length > 0 && doc && doc.title.trim()) {
       tkLast.current = { cardId, title: doc.title, origDept: doc.origDept, cards: cache.cards };
       setTk({ status: 'list', cardId, title: doc.title, origDept: doc.origDept, current: '', cards: cache.cards, cached: cache.at });
       return;
@@ -291,7 +307,17 @@ export function App() {
           const t = tkRef.current;
           if (!t || t.status !== 'role' || t.cardId !== m.cardId) break;
           if (m.state === 'failed') setTk({ status: 'failed', cardId: m.cardId, message: m.message || '업무담당자로 바꾸지 못했어요.' });
-          else afterRoleRef.current(m.cardId, false, t.mode);
+          else { const id = m.cardId, mode = t.mode; withViewersRef.current(id, mode, () => afterRoleRef.current(id, false, mode)); }
+          break;
+        }
+        case 'viewers:step': setTk((t) => (t && t.status === 'role' && t.viewers && t.cardId === m.cardId ? { ...t, label: m.label } : t)); break;
+        case 'viewers:result': {
+          const nx = viewersNext.current;
+          if (!nx || nx.cardId !== m.cardId) break;
+          viewersNext.current = null;
+          if (m.state === 'failed') { setTk({ status: 'failed', cardId: m.cardId, message: m.message || '공람을 지정하지 못했어요.' }); break; }
+          if (m.notFound && m.notFound.length) setError(`공람할 선생님을 찾지 못해 빼고 지정했어요: ${m.notFound.join(', ')}`);
+          nx.next();
           break;
         }
         case 'list:checks': { const on = new Set(m.keys); applyChecks((r) => on.has(r.key)); break; }
@@ -422,7 +448,8 @@ export function App() {
           setDraftRun((r) => (r && r.cardId === m.cardId ? { ...r, status: m.state, message: m.message } : r));
           if (m.state === 'done' && seqOn.current && seqCard.current === m.cardId) seqNextRef.current();
           break;
-        case 'tkcrd:cache': tkCacheRef.current = { at: m.at, cards: m.cards }; break;
+        case 'tkcrd:cache': tkCacheRef.current = { at: m.at, cards: m.cards, stale: !!m.stale }; break;
+        case 'lists:state': setLists({ tk: m.tk, vg: m.vg }); break;
         case 'cert:state': setCert({ saved: m.saved, paused: m.paused, available: m.available }); break;
         case 'finish:result':
           if (seqOn.current && seqCard.current === m.cardId && (m.state === 'done' || m.state === 'closed')) seqNextRef.current();
@@ -577,23 +604,24 @@ export function App() {
             attach={attach} vgroups={vgroups}
             draftRun={draftRun} onDraftApprove={approveDraft}
             goSettings={() => setView('settings')}
-            onSelf={(record, mode) => {
+            onSelf={(record, mode, viewers) => {
               // 본인 접수·직접 처리 → 바로 과제카드 창을 열어 추천 (접수 전 공문은 돋보기가 없어 빼기)
               const id = activeCard(phase);
               // 같은 공문에서 다시 누른 것은 기록을 또 남기지 않는다
               if (!tk || tk.cardId !== id) send({ type: 'history:add', record });
               // 과제카드 추천이 이미 떠 있어도(목록·실패·멈춤) 버튼을 누르면 다시 시작. 진행 중(결재경로·저장·읽기·편철)일 때만 막는다
               const busy = !!tk && tk.cardId === id && ['role', 'saving', 'reading', 'running'].includes(tk.status);
+              selfViewers.current = id && viewers ? { cardId: id, payload: viewers } : null;
               if (tkOn && id && !busy) startSelf(id, !!(lastDoc.current?.cardId === id && lastDoc.current.info.receipt), mode);
             }}
             onAttachOpen={(cardId, names) => { setAttach({ cardId, status: 'opening', files: [] }); send({ type: 'attach:open', cardId, names }); }}
             onAttachDecline={(cardId) => setAttach({ cardId, status: 'declined', files: [] })}
             onAttachPick={(cardId, names) => send({ type: 'attach:pick', cardId, names })}
-            onAssign={(cardId, people, record, summary, viewers) => {
+            onAssign={(cardId, people, record, summary, viewers, payload) => {
               pendingSummary.current = summary;
               pendingViewers.current = viewers;
               setPhase({ kind: 'running', cardId, steps: [] });
-              send({ type: 'assign', cardId, people, autoConfirm: settings.autoConfirm, record });
+              send({ type: 'assign', cardId, people, autoConfirm: settings.autoConfirm, record, viewers: payload });
             }}
             onRetry={() => lastDoc.current && setPhase({ kind: 'ready', ...lastDoc.current })}
             list={{ rows: listRows, state: listState, page: listPage }}
@@ -637,6 +665,7 @@ export function App() {
             onUpdateInstall={() => send({ type: 'update:install' })}
             onSave={(s) => send({ type: 'settings:save', settings: s })}
             onClearHistory={() => send({ type: 'history:clear' })}
+            lists={lists} onListsRefresh={() => send({ type: 'lists:refresh' })}
             onRegisterOpen={() => send({ type: 'register:open' })}
             onRegisterDone={(records) => { if (records) send({ type: 'history:import', records }); setRegister(null); }}
             goSetup={() => setView('setup')}
@@ -670,8 +699,8 @@ function Home(props: {
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
   onAttachPick: (cardId: string, names: string[]) => void;
-  onAssign: (cardId: string, people: LinePerson[], record: HistoryRecord, summary: string, viewers: string[]) => void;
-  onSelf: (record: HistoryRecord, mode?: SelfMode) => void;
+  onAssign: (cardId: string, people: LinePerson[], record: HistoryRecord, summary: string, viewers: string[], payload: ViewerPayload) => void;
+  onSelf: (record: HistoryRecord, mode?: SelfMode, viewers?: ViewerPayload) => void;
   onRetry: () => void;
   goStaff: () => void;
   /** 담당자 탭을 열고 이 사람(staffKey)의 사용자ID 칸을 보여 줌 */
@@ -840,8 +869,8 @@ function Recommend(props: {
   onAttachOpen: (cardId: string, names: string[]) => void;
   onAttachDecline: (cardId: string) => void;
   onAttachPick: (cardId: string, names: string[]) => void;
-  onAssign: (cardId: string, people: LinePerson[], record: HistoryRecord, summary: string, viewers: string[]) => void;
-  onSelf: (record: HistoryRecord, mode?: SelfMode) => void;
+  onAssign: (cardId: string, people: LinePerson[], record: HistoryRecord, summary: string, viewers: string[], payload: ViewerPayload) => void;
+  onSelf: (record: HistoryRecord, mode?: SelfMode, viewers?: ViewerPayload) => void;
   goStaff: () => void;
   fixId: (key: string) => void;
   goSettings: () => void;
@@ -917,6 +946,12 @@ function Recommend(props: {
       vgroups={props.vgroups} pickedGroups={pickedGroups} onToggleGroup={toggleGroup} />
   );
 
+  /** 패널에서 체크한 공람 → 공람지정 창에 넣을 것 */
+  const viewerPayload = (): ViewerPayload => ({
+    groups: groups.filter((g) => pickedGroups.has(g.id)).map((g) => ({ id: g.id, name: g.name })),
+    people: viewers.candidates.filter((c) => picked.has(c.key)).map((c) => ({ userId: c.staff.userId || '', name: c.staff.name })),
+  });
+
   const record = (handlerKey: string, corrected: boolean): HistoryRecord => ({
     words: rec.words, dept: info.origDept || '', handlerId: handlerKey, corrected, at: new Date().toISOString(),
   });
@@ -929,12 +964,13 @@ function Recommend(props: {
     props.onAssign(props.cardId, people, record(staffKey(handler), !!defaultKey && defaultKey !== staffKey(handler)),
       line.map((s) => s.name).join(' → '),
       [...groups.filter((g) => pickedGroups.has(g.id)).map((g) => `[그룹] ${g.name}`),
-        ...viewers.candidates.filter((c) => picked.has(c.key)).map((c) => c.staff.name)]);
+        ...viewers.candidates.filter((c) => picked.has(c.key)).map((c) => c.staff.name)],
+      viewerPayload());
   };
 
   /** 배부하지 않고 내가 처리 (교감: 직접 처리·공람, 주무관: 게시·종결, 부장: 내 업무) */
   const keepSelf = (key: string, label: string, mode?: SelfMode) => {
-    props.onSelf(record(key, key === SELF ? !suggestSelf : defaultKey !== key), mode);
+    props.onSelf(record(key, key === SELF ? !suggestSelf : defaultKey !== key), mode, viewerPayload());
     setSelfDone(label);
   };
   /** 저장 후 편철 · 바로 편철 (본인 접수로 기억하고 과제카드로) */
@@ -1249,7 +1285,14 @@ function Done({ result, summary, viewers, receipt }: { result: AssignDone; summa
         <div class="card">
           <div class="label">고른 공람 ({viewers.length})</div>
           <p class="small">{viewers.join(', ')}</p>
-          <p class="muted small">공람 자동 지정은 준비 중이에요. 문서관리카드 [공람] 탭에서 직접 지정해 주세요.</p>
+          {result.viewers ? (
+            <>
+              <p class="muted small">✓ 공람지정 창에 넣고 [확인]까지 눌렀어요{result.viewers.added ? ` (새로 ${result.viewers.added}명)` : ''}.{result.received ? '' : ' 공람은 [문서처리]·[접수] 때 함께 저장돼요.'}</p>
+              {result.viewers.notFound.length > 0 && <p class="small warn-text">찾지 못해 뺀 선생님: {result.viewers.notFound.join(', ')} — 문서관리카드 [공람] 탭에서 직접 넣어 주세요.</p>}
+            </>
+          ) : (
+            <p class="muted small">공람을 지정하지 못했어요. 문서관리카드 [공람] 탭에서 직접 지정해 주세요.</p>
+          )}
         </div>
       )}
       {result.alerts.length > 0 && (
@@ -1416,7 +1459,7 @@ function ViewerBox(props: {
         </ul>
       )}
       {rec.allGrades && <p class="muted small">전 학년 대상이라 학년 선생님은 체크하지 않았어요. 필요하면 골라 주세요.</p>}
-      <p class="muted small">공람 자동 지정은 아직 준비 중이에요. 고른 그룹·선생님은 지정 뒤에 정리해서 보여 드려요.</p>
+      <p class="muted small">체크한 그룹·선생님은 [지정하기]·본인 접수 때 공람지정 창에 넣고 [확인]까지 눌러요.</p>
     </div>
   );
 }
@@ -1470,6 +1513,7 @@ function SettingsView(props: {
   goSetup: () => void; goStaff: () => void;
   update: UpdateInfo | null; version: string; onUpdateCheck: () => void; onUpdateInstall: () => void;
   cert: { saved: boolean; paused: boolean; available: boolean }; onCertSave: (password: string) => void; onCertClear: () => void;
+  lists: ListsState | null; onListsRefresh: () => void;
 }) {
   const [s, setS] = useState(props.settings);
   useEffect(() => setS(props.settings), [props.settings]);
@@ -1564,6 +1608,8 @@ function SettingsView(props: {
         <button class="primary" disabled={!dirty} onClick={() => props.onSave(s)}>저장</button>
       </div>
       <hr />
+      <ListsBox lists={props.lists} onRefresh={props.onListsRefresh} />
+      <hr />
       {props.cert.available && <CertBox cert={props.cert} onSave={props.onCertSave} onClear={props.onCertClear} />}
       {props.cert.available && <hr />}
       <UpdateBox info={props.update} version={props.version} onCheck={props.onUpdateCheck} onInstall={props.onUpdateInstall} />
@@ -1580,6 +1626,41 @@ function SettingsView(props: {
         배부 기록 모두 지우기
       </button>
     </section>
+  );
+}
+
+/**
+ * 과제카드·공람그룹 목록 (2026-12-11): 한 번 읽은 목록은 저장해 두고 재실행해도 그대로 쓴다.
+ * [새로 불러오기]를 누르면 다음 업무 때(과제카드 추천·결재대기 공문 열기) 창에서 새로 읽는다.
+ */
+function ListsBox(props: { lists: ListsState | null; onRefresh: () => void }) {
+  const l = props.lists;
+  const when = (at: string) => {
+    if (!at) return '';
+    const d = new Date(at);
+    return isNaN(d.getTime()) ? '' : `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  };
+  const line = (label: string, x: { at: string; count: number; stale: boolean } | undefined, first: string) => (
+    <li>
+      <b>{label}</b>{' '}
+      {!x || x.count === 0
+        ? <span class="muted">아직 불러오지 않았어요 — {first}</span>
+        : <span class="muted">{x.count}개 · {when(x.at)} 불러옴{x.stale ? ' · 다음 업무 때 새로 불러와요' : ''}</span>}
+    </li>
+  );
+  const pending = !!l && l.tk.stale && l.vg.stale;
+  return (
+    <div class="lists-box">
+      <div class="label">과제카드·공람그룹 목록</div>
+      <ul class="plain small">
+        {line('과제카드', l?.tk, '처음 본인 접수할 때 과제카드 창을 열어 읽어요.')}
+        {line('공람그룹', l?.vg, '처음 결재대기 공문을 열 때 공람지정 창을 잠깐 열어 읽어요.')}
+      </ul>
+      <p class="muted small">한 번 불러온 목록은 저장해 두고 프로그램을 다시 켜도 그대로 써요. 과제카드나 공람그룹을 새로 만들었거나 바꿨으면 아래 버튼을 눌러 주세요.</p>
+      <button class="secondary" disabled={pending} onClick={props.onRefresh}>
+        {pending ? '다음 업무 때 새로 불러와요' : '목록 새로 불러오기'}
+      </button>
+    </div>
   );
 }
 

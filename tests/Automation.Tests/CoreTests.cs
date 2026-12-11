@@ -30,8 +30,13 @@ namespace GongmunHelper.Automation.Tests
             Assert.NotNull(s.CnrsAppn);
             Assert.Equal("recptnGroup", s.CnrsAppn.Name("groupCheck"));
             Assert.Equal("btnCnrsAppn", s.DocCard.Id("viewerAppoint"));
-            // 공람지정 창에서 부르는 스크립트는 닫기뿐 (금지 목록에 걸리지 않음)
-            Assert.False(s.IsForbiddenScript(s.CnrsAppn.Script("close")));
+            // 공람지정 창에서 부르는 스크립트 (2026-12-11 지정까지 자동): 금지 목록에 걸리지 않음
+            foreach (var k in new[] { "close", "move", "search", "verify" })
+                Assert.False(s.IsForbiddenScript(s.CnrsAppn.Script(k)));
+            Assert.Equal("PartGroup-tab", s.CnrsAppn.Id("groupTab"));
+            Assert.Equal("PartOrgTree-tab", s.CnrsAppn.Id("orgTab"));
+            Assert.Equal("selID", s.CnrsAppn.Name("viewerRow"));
+            Assert.Equal("userChk", s.CnrsAppn.Name("userCheck"));
             Assert.Equal("docprocess", s.DocProcess.Id("processDoc"));
         }
 
@@ -196,6 +201,14 @@ namespace GongmunHelper.Automation.Tests
             Assert.False(r.Decide(pub, null).AutoPress);
             Assert.False(r.Decide(pub, "confirm").AutoPress);
             Assert.False(r.Decide(pub.Replace("공개 문서는", "비공개 문서는"), "sanctnProcess").AutoPress);
+            // 공람지정 창 (2026-12-11): 공람 단계에서만
+            Assert.True(r.Decide("공람처리 하시겠습니까?\n(우측 목록에서 제외시킨 사용자는 공람 회수처리 됩니다)", "cnrsAppn").AutoPress);
+            Assert.False(r.Decide("공람처리 하시겠습니까?\n(우측 목록에서 제외시킨 사용자는 공람 회수처리 됩니다)", "sanctnProcess").AutoPress);
+            Assert.True(r.Decide("공람지정을 완료했습니다.\n - 접수자와 재지정요청자가 아닌 결재경로에 존재하는 사용자는 제외됩니다.\n - 이미 공람/사후보고/보안공유된 사용자는 제외됩니다.", "cnrsAppn").AutoPress);
+            Assert.True(r.Decide("조회된 내용이 없습니다.", "cnrsAppn").AutoPress);
+            Assert.False(r.Decide("조회된 내용이 없습니다.", null).AutoPress);
+            Assert.False(r.Decide("공람지정을 실패하였습니다.", "cnrsAppn").AutoPress);
+            Assert.False(r.Decide("선택된 내용이 없습니다.", "cnrsAppn").AutoPress);
             // 주무관 접수 확인은 접수 단계에서만
             Assert.True(r.Decide("문서를 접수하시겠습니까 ?", "receipt").AutoPress);
             Assert.False(r.Decide("문서를 접수하시겠습니까 ?", "docProcess").AutoPress);

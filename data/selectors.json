@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.10-1",
+  "version": "2026.12.11-1",
   "comment": "K-에듀파인 공문 창(WXSClient) 요소 ID. 코드에는 ID를 박지 않고 이 파일만 읽는다. 원격 업데이트 대상.",
   "process": "WXSClient",
   "ieServerClass": "Internet Explorer_Server",
@@ -127,7 +127,7 @@
     },
 
     "cnrsAppn": {
-      "comment": "공람지정 (문서관리카드 공람 탭 btnCnrsAppn → 모달, 2026-12-08 화면 점검). 공람그룹 목록은 숨은 탭(tabarea02) 안에 이미 들어 있어 탭을 누르지 않고 읽는다. 그룹 체크 recptnGroup(Cmmn|Cddc|Indvdl)Tree…Chk, 이름은 같은 ID 끝 Chk→Font. 지금은 목록만 읽고 fncClose()로 닫는다 (체크·이동·확인은 하지 않음)",
+      "comment": "공람지정 (문서관리카드 공람 탭 btnCnrsAppn → 모달, 2026-12-08·12-11 화면 점검). 공람그룹 목록은 숨은 탭(tabarea02) 안에 이미 들어 있다. 그룹 체크 recptnGroup(Cmmn|Cddc|Indvdl)Tree…Chk(누르면 하위 사람을 불러와 체크), 이름은 같은 ID 끝 Chk→Font. [▶] fncChooseOrgnztUserUserTr()는 [공람그룹] 탭이 Lcurrent이면 체크한 그룹 사람을, [조직도] 탭이면 체크한 userChk를 오른쪽 표(selID 줄)에 넣는다. 사람 찾기는 조직도 검색(searchField userId|userNm, searchValue, fncOrgnztSearch(0)). userChk 값 '|' 7번째 칸=사용자ID, 0번째=이름. [확인] fncVerify(): 결재대기(sanckyul)는 문서관리카드에 넘기고 [문서처리] 때 저장, 그 밖에는 확인 창 뒤 바로 저장 (2026-12-11 사용자 지시로 지정까지 자동)",
       "windowClass": "Internet Explorer_TridentDlgFrame",
       "windowTitle": "공람",
       "urlContains": "retrieveCnrsAppn.do",
@@ -135,17 +135,37 @@
         "groupTreeCmmn": "recptnGroupCmmnTree",
         "groupTreeCddc": "recptnGroupCddcTree",
         "groupTreeIndvdl": "recptnGroupIndvdlTree",
-        "targetTable": "IDC_HDUAGENT_VIEWERS"
+        "targetTable": "IDC_HDUAGENT_VIEWERS",
+        "orgTab": "PartOrgTree-tab",
+        "groupTab": "PartGroup-tab",
+        "moveButton": "btnRight"
       },
       "names": {
-        "groupCheck": "recptnGroup"
+        "groupCheck": "recptnGroup",
+        "userCheck": "userChk",
+        "viewerRow": "selID",
+        "searchForm": "frmDetail",
+        "searchField": "searchField",
+        "searchValue": "searchValue",
+        "orgName": "orgnztNm"
       },
       "options": {
         "checkSuffix": "Chk",
-        "labelSuffix": "Font"
+        "labelSuffix": "Font",
+        "divSuffix": "Div",
+        "currentTabClass": "Lcurrent",
+        "searchById": "userId",
+        "searchByName": "userNm",
+        "userIdField": "7",
+        "userNameField": "0",
+        "groupUserIdField": "12",
+        "groupLevelField": "3"
       },
       "scripts": {
-        "close": "fncClose();"
+        "close": "fncClose();",
+        "move": "fncChooseOrgnztUserUserTr();",
+        "search": "fncOrgnztSearch(0);",
+        "verify": "fncVerify();"
       }
     },
 

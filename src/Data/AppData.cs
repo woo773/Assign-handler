@@ -26,15 +26,65 @@ namespace GongmunHelper.Data
             History = Data.History.Prune(_store.Load("history", () => new List<HistoryRecord>()) ?? new List<HistoryRecord>(),
                 Settings.HistoryDays, DateTime.UtcNow);
             TaskCards = PruneTaskCards(_store.Load("tkcrd", () => new List<TaskCardRecord>()) ?? new List<TaskCardRecord>());
-            // 과제카드 목록은 로그인한 사람(학교·부서)마다 달라서, 프로그램을 켤 때마다 새로 읽는다
-            ClearTaskCardList();
+            // 과제카드·공람그룹 목록은 재실행해도 그대로 쓴다. 설정의 [새로 불러오기]를 누르면 다음 업무 때 새로 읽는다 (2026-12-11 사용자 지시)
         }
 
-        /// <summary>저장해 둔 과제카드 목록을 지운다 (다음 공문에서 과제카드 창을 열어 새로 읽음)</summary>
+        /// <summary>저장해 둔 과제카드 목록을 지운다 (다음 공문에서 과제카드 창을 열어 새로 읽음). 역할·본인·기관이 바뀌었을 때.</summary>
         public void ClearTaskCardList()
         {
             lock (_gate) _store.Delete("tkcards");
         }
+
+        /// <summary>저장해 둔 공람그룹 목록을 지운다. 역할·본인·기관이 바뀌었을 때.</summary>
+        public void ClearViewerGroups()
+        {
+            lock (_gate) _store.Delete("vgroups");
+        }
+
+        /// <summary>저장해 둔 공람그룹 목록 (없으면 null)</summary>
+        public ViewerGroupList LoadViewerGroups()
+        {
+            lock (_gate)
+            {
+                var l = _store.Load<ViewerGroupList>("vgroups", () => null);
+                return l != null && l.Groups != null && l.Groups.Count > 0 ? l : null;
+            }
+        }
+
+        /// <summary>공람지정 창에서 읽은 공람그룹 목록을 저장하고 '새로 불러오기' 표시를 끈다 (빈 목록은 저장하지 않음)</summary>
+        public ViewerGroupList SaveViewerGroups(IEnumerable<SavedViewerGroup> groups)
+        {
+            var list = (groups ?? Enumerable.Empty<SavedViewerGroup>())
+                .Where(g => g != null && !string.IsNullOrWhiteSpace(g.Id) && !string.IsNullOrWhiteSpace(g.Name))
+                .Take(500)
+                .Select(g => new SavedViewerGroup { Id = g.Id.Trim(), Name = g.Name.Length > 200 ? g.Name.Substring(0, 200) : g.Name, Tree = g.Tree ?? "" })
+                .ToList();
+            if (list.Count == 0) return null;
+            var l = new ViewerGroupList { At = DateTime.UtcNow.ToString("o"), Groups = list };
+            lock (_gate)
+            {
+                _store.Save("vgroups", l);
+                var f = LoadFlagsLocked();
+                f.ViewerGroups = false;
+                _store.Save("listflags", f);
+            }
+            return l;
+        }
+
+        /// <summary>다음 업무 때 새로 읽을 목록 표시</summary>
+        public ListRefreshFlags RefreshFlags
+        {
+            get { lock (_gate) return LoadFlagsLocked(); }
+        }
+
+        /// <summary>설정의 [새로 불러오기]: 두 목록 모두 다음 업무 때 새로 읽게 표시 (지금 목록은 새로 읽기 전까지 그대로 씀)</summary>
+        public void MarkListsForRefresh()
+        {
+            lock (_gate) _store.Save("listflags", new ListRefreshFlags { TaskCards = true, ViewerGroups = true });
+        }
+
+        private ListRefreshFlags LoadFlagsLocked() =>
+            _store.Load<ListRefreshFlags>("listflags", () => null) ?? new ListRefreshFlags();
 
         // ── 인증서 암호 (공문을 열 때 묻는 창에 자동 입력). 따로 DPAPI 파일에 두고, 화면(UI)으로는 보내지 않는다 ──
 
@@ -241,7 +291,13 @@ namespace GongmunHelper.Data
                 .ToList();
             if (list.Count == 0) return null;
             var l = new TaskCardList { At = DateTime.UtcNow.ToString("o"), Cards = list };
-            lock (_gate) _store.Save("tkcards", l);
+            lock (_gate)
+            {
+                _store.Save("tkcards", l);
+                var f = LoadFlagsLocked();
+                f.TaskCards = false;
+                _store.Save("listflags", f);
+            }
             return l;
         }
 

@@ -95,6 +95,27 @@ namespace GongmunHelper.Data
         [JsonProperty("cards")] public List<SavedTaskCard> Cards { get; set; } = new List<SavedTaskCard>();
     }
 
+    /// <summary>공람지정 창에서 마지막으로 읽은 공람그룹 목록 (2026-12-11: 재실행해도 유지, 설정의 [새로 불러오기]를 눌렀을 때만 다시 읽음)</summary>
+    public sealed class ViewerGroupList
+    {
+        [JsonProperty("at")] public string At { get; set; } = "";
+        [JsonProperty("groups")] public List<SavedViewerGroup> Groups { get; set; } = new List<SavedViewerGroup>();
+    }
+
+    public sealed class SavedViewerGroup
+    {
+        [JsonProperty("id")] public string Id { get; set; } = "";
+        [JsonProperty("name")] public string Name { get; set; } = "";
+        [JsonProperty("tree")] public string Tree { get; set; } = "";
+    }
+
+    /// <summary>다음 업무 때 목록을 새로 읽을지 (설정의 [새로 불러오기]). 새로 읽기에 성공하면 끈다.</summary>
+    public sealed class ListRefreshFlags
+    {
+        [JsonProperty("tk")] public bool TaskCards { get; set; }
+        [JsonProperty("vg")] public bool ViewerGroups { get; set; }
+    }
+
     public sealed class SavedTaskCard
     {
         [JsonProperty("id")] public string Id { get; set; } = "";
