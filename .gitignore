@@ -22,3 +22,7 @@ docs/eval/
 
 # 남이 만든 실행 파일 (오토핫키는 각자 받아서 씀)
 tools/edufine_check/*.exe
+
+# 업데이트 서명 비밀 열쇠 (절대 저장소에 올리지 않음)
+*.key
+*.sig

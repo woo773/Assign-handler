@@ -110,6 +110,8 @@ namespace GongmunHelper.App
 
         /// <summary>프로그램을 끈 뒤 실행할 설치 파일 (Program.Main이 단일 실행 잠금을 푼 다음 실행)</summary>
         public string PendingInstall { get; private set; }
+        /// <summary>설치 직전 다시 확인할 서명된 해시·크기</summary>
+        public UpdateInfo PendingInstallInfo { get; private set; }
 
         public HostController(bool demo, bool devTools)
         {
@@ -287,9 +289,18 @@ namespace GongmunHelper.App
             }
             if (!userAsked && (working || _active != IntPtr.Zero || _panel.IsVisible)) return;
 
+            if (_update == null || !Updater.StillValid(_updFile, _update.Sha256, _update.Size))
+            {
+                Log.Warn("update.file_changed");
+                try { File.Delete(_updFile); } catch { }
+                _updFile = null;
+                UpdState("failed", _update, "받아 둔 설치 파일이 바뀌어 있어서 버렸어요. 다시 확인해 주세요.");
+                return;
+            }
             Log.Info("update.apply", userAsked);
             UpdState("installing", _update);
             PendingInstall = _updFile;
+            PendingInstallInfo = _update;
             _tray.Balloon("새 버전으로 업데이트해요. 잠시 뒤 다시 켜져요.");
             System.Windows.Application.Current.Shutdown();
         }

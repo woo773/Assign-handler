@@ -76,6 +76,14 @@ namespace GongmunHelper.App
                 app.Exit += (s, e) => host.Dispose();
                 int code = app.Run();
                 install = host.PendingInstall;
+                // 프로그램이 닫히는 사이에 설치 파일이 바뀌었으면 실행하지 않는다
+                var pi = host.PendingInstallInfo;
+                if (install != null && (pi == null || !Updater.StillValid(install, pi.Sha256, pi.Size)))
+                {
+                    Log.Warn("update.file_changed_at_launch");
+                    try { System.IO.File.Delete(install); } catch { }
+                    install = null;
+                }
                 return code;
             }
         }

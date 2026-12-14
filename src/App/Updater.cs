@@ -26,6 +26,9 @@ namespace GongmunHelper.App
     ///  - 최신 릴리스: https://api.github.com/repos/{Repo}/releases/latest (초안·사전 공개는 GitHub가 빼고 줌)
     ///  - 설치 파일: 이름이 GongmunHelper-Setup-…exe 인 자산
     ///  - 무결성: 자산의 digest(sha256:…) 또는 같은 이름 + ".sha256" 자산의 해시와 맞아야 설치. 해시가 없으면 받지 않는다.
+    ///  - 서명(2026-12-14): 같은 이름 + ".sig" 자산이 프로그램에 넣어 둔 공개 열쇠(UpdateKey)로 맞아야 받는다.
+    ///    서명하는 비밀 열쇠는 GitHub에 없고 개발자 PC(암호로 잠근 파일)에만 있어서, GitHub 계정을 빼앗겨도
+    ///    가짜 설치 파일은 설치되지 않는다. 서명한 글: "GongmunHelper-Update/1 / 버전 / 파일이름 / sha256 / 크기" (줄바꿈으로 이음)
     ///  - 보내는 정보: 일반 User-Agent뿐 (사용자·학교 정보 없음)
     /// </summary>
     internal static class Updater
@@ -84,6 +87,19 @@ namespace GongmunHelper.App
             }
             if (!IsHex64(info.Sha256)) throw new UpdateException("no_hash", "새 버전의 확인용 해시가 없어서 받지 않았어요.");
             if (info.Size <= 0 || info.Size > MaxSize) throw new UpdateException("bad_size", "설치 파일 크기가 이상해서 받지 않았어요.");
+
+            // 개발자 서명 확인: GitHub가 알려 준 해시·크기가 서명한 값과 같아야 한다
+            if (!UpdateKey.IsSet) throw new UpdateException("no_key", "이 버전에는 업데이트 서명 확인 열쇠가 없어서 자동 업데이트를 하지 않아요. 새 버전을 직접 설치해 주세요.");
+            var sigAsset = assets.FirstOrDefault(a => string.Equals((string)a["name"], info.AssetName + ".sig", StringComparison.OrdinalIgnoreCase));
+            if (sigAsset == null) throw new UpdateException("no_sig", "새 버전에 개발자 서명이 없어서 받지 않았어요.");
+            byte[] sig;
+            try { sig = Convert.FromBase64String(GetText((string)sigAsset["browser_download_url"], "application/octet-stream").Trim()); }
+            catch (FormatException) { throw new UpdateException("bad_sig", "새 버전의 개발자 서명이 맞지 않아서 받지 않았어요."); }
+            if (!VerifySignature(Manifest(info.Version, info.AssetName, info.Sha256, info.Size), sig, UpdateKey.PublicKeyXml))
+            {
+                Log.Warn("update.sig_mismatch");
+                throw new UpdateException("bad_sig", "새 버전의 개발자 서명이 맞지 않아서 받지 않았어요.");
+            }
             return info;
         }
 
@@ -129,6 +145,48 @@ namespace GongmunHelper.App
             if (File.Exists(final)) File.Delete(final);
             File.Move(part, final);
             return final;
+        }
+
+        /// <summary>서명하는 글 (tools/release-sign.ps1과 똑같이 만든다)</summary>
+        internal static string Manifest(Version v, string assetName, string sha256, long size) =>
+            "GongmunHelper-Update/1\n" + Normalize(v).ToString(3) + "\n" + assetName + "\n" + sha256.ToLowerInvariant() + "\n" + size;
+
+        /// <summary>RSA(PKCS#1 v1.5, SHA-256) 서명 확인. 열쇠는 XML 공개 열쇠(Modulus, Exponent)만.</summary>
+        internal static bool VerifySignature(string manifest, byte[] sig, string publicKeyXml)
+        {
+            if (sig == null || sig.Length == 0 || string.IsNullOrEmpty(publicKeyXml)) return false;
+            try
+            {
+                var mod = Regex.Match(publicKeyXml, "<Modulus>([^<]+)</Modulus>");
+                var exp = Regex.Match(publicKeyXml, "<Exponent>([^<]+)</Exponent>");
+                if (!mod.Success || !exp.Success) return false;
+                var p = new RSAParameters
+                {
+                    Modulus = Convert.FromBase64String(mod.Groups[1].Value.Trim()),
+                    Exponent = Convert.FromBase64String(exp.Groups[1].Value.Trim()),
+                };
+                if (p.Modulus.Length < 384) return false;   // 3072비트 이상만
+                using (var rsa = new RSACryptoServiceProvider())
+                {
+                    rsa.PersistKeyInCsp = false;
+                    rsa.ImportParameters(p);
+                    return rsa.VerifyData(Encoding.UTF8.GetBytes(manifest), sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                }
+            }
+            catch (Exception ex) when (ex is CryptographicException || ex is FormatException) { return false; }
+        }
+
+        /// <summary>설치 파일을 실행하기 직전에 다시 해시를 잰다 (받은 뒤 바꿔치기 막기)</summary>
+        public static bool StillValid(string file, string sha256, long size)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(file) || !File.Exists(file) || new FileInfo(file).Length != size) return false;
+                using (var sha = SHA256.Create())
+                using (var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    return string.Concat(sha.ComputeHash(f).Select(b => b.ToString("x2"))) == sha256;
+            }
+            catch (Exception) { return false; }
         }
 
         private static string GetText(string url, string accept)
