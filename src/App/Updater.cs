@@ -88,8 +88,10 @@ namespace GongmunHelper.App
             if (!IsHex64(info.Sha256)) throw new UpdateException("no_hash", "새 버전의 확인용 해시가 없어서 받지 않았어요.");
             if (info.Size <= 0 || info.Size > MaxSize) throw new UpdateException("bad_size", "설치 파일 크기가 이상해서 받지 않았어요.");
 
-            // 개발자 서명 확인: GitHub가 알려 준 해시·크기가 서명한 값과 같아야 한다
-            if (!UpdateKey.IsSet) throw new UpdateException("no_key", "이 버전에는 업데이트 서명 확인 열쇠가 없어서 자동 업데이트를 하지 않아요. 새 버전을 직접 설치해 주세요.");
+            // 개발자 서명 확인: GitHub가 알려 준 해시·크기가 서명한 값과 같아야 한다.
+            // 개발 중(열쇠를 아직 만들지 않음, 2026-12-14 사용자 결정)에는 예전처럼 해시만 확인한다.
+            // 열쇠를 넣은 버전부터는 서명이 없거나 틀리면 받지 않는다.
+            if (!UpdateKey.IsSet) { Log.Info("update.unsigned_dev"); return info; }
             var sigAsset = assets.FirstOrDefault(a => string.Equals((string)a["name"], info.AssetName + ".sig", StringComparison.OrdinalIgnoreCase));
             if (sigAsset == null) throw new UpdateException("no_sig", "새 버전에 개발자 서명이 없어서 받지 않았어요.");
             byte[] sig;
