@@ -205,8 +205,10 @@ namespace GongmunHelper.Automation.Scenarios
 
                 // 하위 사람이 다 불러와지고 체크될 때까지
                 string probe =
+                    // 그룹 안 사람 체크박스가 그룹 체크박스와 ID가 같을 때가 있다(교육지원청 공람그룹, 2026-12-30) → ID가 아니라 요소 자체로 그룹 칸을 뺀다
+                    "var g=document.getElementById(" + IePage.Js(g.Key) + ");" +
                     "var d=document.getElementById(" + IePage.Js(bas + div) + ");if(!d)return '0|0';var q=d.getElementsByTagName('input'),n=0,on=0;" +
-                    "for(var i=0;i<q.length;i++){var e=q[i];if(e.type!=='checkbox'||e.id===" + IePage.Js(g.Key) + ")continue;n++;if(e.checked)on++;}return n+'|'+on;";
+                    "for(var i=0;i<q.length;i++){var e=q[i];if(e.type!=='checkbox'||e===g)continue;n++;if(e.checked)on++;}return n+'|'+on;";
                 string got = null;
                 bool loaded = Waiter.Until(() =>
                 {
